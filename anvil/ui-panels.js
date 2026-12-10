@@ -3973,6 +3973,8 @@
         { label: 'Evaluate ▸ Compare Documents…', action: function () { UI.cmdCompare(); }, disabled: isAsm() },
         { label: 'Evaluate ▸ Performance Evaluation…', action: function () { UI.cmdPerformance(); }, disabled: isAsm() },
         { label: 'Evaluate ▸ Costing', action: function () { UI.cmdCosting(); }, disabled: isAsm() },
+        // the machine simulator (simulator/): its own window in the Anvil program, its own tab in a browser
+        { label: 'Machine Simulator ▸ DN NHP 5000…', help: 'Play a pallet job\u2019s G-code on the DN NHP 5000 horizontal: material removal, op 1 / op 2, collisions with the tombstone and fixtures', action: function () { window.open('simulator/index.html', 'anvilMachineSim', 'width=1500,height=950'); } },
         { sep: true },
         // rfAP: Tools ▸ Sketch Entities / Sketch Tools / Relations / Dimensions with every sketch command, in
         // SolidWorks 2024's order (the rows run the Sketch tab's own items: sketchMenuRows)

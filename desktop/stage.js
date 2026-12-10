@@ -71,7 +71,19 @@ if (fs.existsSync(path.join(dwg, 'dxf2dwg.exe'))) {
   fs.readdirSync(dwg).forEach((f) => { if (/\.(exe|dll)$/i.test(f) || /^(COPYING|README)/i.test(f)) add('vendor/libredwg/' + f); });
   withDwg = true;
 }
-console.log('stage.js: ' + files + ' files, ' + (bytes / 1048576).toFixed(1) + ' MB in stage/anvil (OpenCascade from ' + occt + (withDwg ? ', LibreDWG included' : ', no LibreDWG') + ')');
+// the machine simulator (simulator/: Tools > Machine Simulator): its page and scripts always, its data (machine geometry,
+// sample job, fixtures: not in git, simulator/get-data.ps1) when it is there
+const SIM = path.join(SRC, 'simulator');
+let withSim = false;
+if (fs.existsSync(path.join(SIM, 'index.html'))) {
+  const walk = (rel) => fs.readdirSync(path.join(SRC, rel)).forEach((f) => {
+    const r = rel + '/' + f, st = fs.statSync(path.join(SRC, r));
+    if (st.isDirectory()) { if (!/^(tests)$/i.test(f) || rel !== 'simulator') walk(r); } else if (!LEAVE_OUT.test(f)) add(r);
+  });
+  walk('simulator');
+  withSim = fs.existsSync(path.join(SIM, 'machine', 'machine.bin'));
+}
+console.log('stage.js: ' + files + ' files, ' + (bytes / 1048576).toFixed(1) + ' MB in stage/anvil (OpenCascade from ' + occt + (withDwg ? ', LibreDWG included' : ', no LibreDWG') + (withSim ? ', simulator with its data' : ', simulator WITHOUT its data (run anvil\\simulator\\get-data.ps1)') + ')');
 
 // OpenCascade for Windows (desktop/native: index.js, occt_native.node, the OpenCascade DLLs and their licences):
 // required; electron-builder ships stage/occt-native as resources\occt-native, outside the asar (the app falls back to

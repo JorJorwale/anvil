@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NHP 5000 Simulator</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand">DN NHP 5000 <span>simulator</span></div>
+    <button id="btnOpen" class="primary" title="Open the NC files of a job: the main (pallet) program and every sub-program it calls">Open programs…</button>
+    <input id="fileInput" type="file" multiple accept=".nc,.NC,.tap,.TAP,.txt,.TXT,.min,*/*" hidden>
+    <button id="btnSample" title="Load the PALLET ONE test job that came with the machine folder" hidden>Sample job</button>
+    <label>Main <select id="mainSel" title="The program the cycle start would run"></select></label>
+    <label>Units at power-on <select id="unitSel"><option value="inch">inch (G20)</option><option value="mm">mm (G21)</option></select></label>
+    <label class="chk"><input type="checkbox" id="optStop"> M01 stops</label>
+    <button id="btnRun" title="Read the programs again with the current tool and offset tables">Re-read</button>
+    <button id="btnCheck" title="Run the whole program and look for collisions">Check for collisions</button>
+    <label title="Near-miss clearance: rapid (G0) moves where the tool or holder passes closer than this to a fixture, the pallet, table or machine are listed as warnings (0 = off)">near miss <input id="nearClr" type="number" value="2" min="0" step="0.5" style="width:3.5em"> mm</label>
+    <button id="btnReport" title="Printable pre-run report: PASS / CHECK / FAIL, tools, offsets, alarms">Pre-run report</button>
+    <div id="status"></div>
+  </header>
+
+  <aside id="left">
+    <div class="panelTitle"><span id="progName">No program loaded</span></div>
+    <div id="listing" tabindex="0"></div>
+  </aside>
+
+  <main id="view">
+    <canvas id="gl"></canvas>
+    <div id="dro">
+      <table>
+        <tr><th></th><th>Machine</th><th>Program</th></tr>
+        <tr><td>X</td><td id="mX"></td><td id="wX"></td></tr>
+        <tr><td>Y</td><td id="mY"></td><td id="wY"></td></tr>
+        <tr><td>Z</td><td id="mZ"></td><td id="wZ"></td></tr>
+        <tr><td>B</td><td id="mB"></td><td id="wB"></td></tr>
+      </table>
+      <div id="modal"></div>
+    </div>
+    <div id="viewBtns">
+      <button data-view="iso">Iso</button><button data-view="door">Operator door</button><button data-view="top">Top</button>
+      <button data-view="side">Side</button><button data-view="spindle">From spindle</button><button data-view="tool">Tool</button><button data-view="fit" title="Fit everything shown (F, or double-click the wheel)">Fit</button>
+    </div>
+    <div id="legend"><span><i class="lf"></i>cutting feed</span><span><i class="lr"></i>rapid at the part</span><span id="legT" hidden><i class="lt"></i>travel (table moving, seen from the part)</span></div>
+    <div id="pickInfo" hidden></div>
+    <div id="alarm" hidden></div>
+    <div id="loading">Loading…</div>
+  </main>
+
+  <aside id="right">
+    <nav id="tabs">
+      <button data-tab="msgs" class="on">Messages <span id="msgCount"></span></button>
+      <button data-tab="tools">Tools</button>
+      <button data-tab="offsets">Offsets</button>
+      <button data-tab="fixture">Fixtures</button>
+      <button data-tab="stock">Stock</button>
+      <button data-tab="show">View</button>
+      <button data-tab="jog">Jog</button>
+    </nav>
+    <section id="tab-msgs" class="tab on"><div id="msgList" class="list"><p class="hint">Open the NC files of a job (main program plus its subs). Messages from reading and checking the program appear here.</p></div></section>
+    <section id="tab-tools" class="tab">
+      <p class="hint">Gauge length = spindle face to tool tip, the value the tool setter writes to H. Amber = assumed, not from the machine.</p>
+      <div class="row"><label title="How the D register is used by G41 / G42">Cutter comp
+        <select id="compMode">
+          <option value="wear">Wear comp: program is at the tool centre, D = wear (Mastercam, shop standard)</option>
+          <option value="control">Control comp: program is the part outline, D = tool radius</option>
+        </select></label></div>
+      <div id="toolTable"></div>
+      <div id="dExtra"></div>
+      <button id="btnLoadOffs" title="Load TOOLOFST.TXT / EXT_WKZ.TXT punched from the control">Load offset files from the control…</button>
+      <input id="offsInput" type="file" multiple hidden>
+    </section>
+    <section id="tab-offsets" class="tab"><p class="hint">Work offsets in machine coordinates. Values written by the program itself (#5221… or G10) are shown as read-only.</p><div id="offTable"></div></section>
+    <section id="tab-fixture" class="tab">
+      <p class="hint">What stands on each pallet. Sizes in inches, centred on the pallet.</p>
+      <div id="fixList"></div>
+      <div class="row"><select id="fixPreset">
+        <option value="12,12,24">Tombstone 12 × 12 × 24</option><option value="8,8,16">Tombstone 8 × 8 × 16</option>
+        <option value="15.75,12,16">Tombstone 15.75 × 12 × 16</option><option value="custom">Custom block…</option></select>
+        <select id="fixPallet"><option value="0">Pallet 1</option><option value="1">Pallet 2</option></select>
+        <button id="fixAdd">Add</button></div>
+      <div class="row"><button id="fixStl">Load part / fixture STL…</button><input id="stlInput" type="file" accept=".stl,.STL" hidden></div>
+    </section>
+    <section id="tab-stock" class="tab">
+      <p class="hint">Raw stock: a block per part, in the program coordinates of the work offset it is cut in (inches; Z0 = the
+        top face, Z+ toward the spindle). Material comes off as the program plays; cut faces take the colour of the tool that cut them.
+        Op 2 blocks (found from the holes) start from the op 1 part, turned over.</p>
+      <div id="stockList"></div>
+      <div class="row"><button id="stockSuggest" title="One block per part, sized from where the program cuts">Suggest stock from the program</button>
+        <button id="stockAdd" title="Add a block at a work offset the program uses">Add block…</button>
+        <button id="stockClear">Remove all</button></div>
+      <div class="row"><label title="Grid step of the material model: smaller is finer and slower">Detail
+        <select id="stockRes"><option value="coarse">coarse (fast)</option><option value="normal" selected>normal</option><option value="fine">fine (slow)</option></select></label>
+        <label class="chk"><input type="checkbox" id="stockColor" checked> Colour cuts by tool</label>
+        <label class="chk"><input type="checkbox" id="stockShow" checked> Show stock</label></div>
+      <div class="row"><button id="stockRun" title="Cut the whole program now and report">Cut whole program + report</button></div>
+      <div id="stockReport" class="hint"></div>
+    </section>
+    <section id="tab-show" class="tab"><div id="layerList"></div>
+      <div class="row"><label class="chk" title="Display style, as in SolidWorks: shaded with edges, or shaded only"><input type="checkbox" id="showEdges" checked> Shaded with edges</label></div>
+      <div class="row"><label>Tool path <select id="pathMode">
+        <option value="tool">This tool (rest of the program faint)</option>
+        <option value="all">Whole program</option>
+        <option value="travel">Whole program + travel to home / tool change</option>
+        <option value="off">Off</option></select></label></div>
+      <p class="hint">The path is drawn on the part, the way Mastercam's backplot shows it. Moves to home, to the tool change and table indexing are left out unless you pick the last choice: seen from the part they sweep far outside the machine, because it is the table that moves, not the tool.</p>
+      <div class="row"><label class="chk"><input type="checkbox" id="showGrid" checked> Floor grid</label></div>
+      <div class="row"><label class="chk" title="Off = parallel view as in SolidWorks and Mastercam"><input type="checkbox" id="persp"> Perspective view</label>
+      <label class="chk" title="The view moves along with the tool tip during playback"><input type="checkbox" id="followTool"> View follows the tool</label></div>
+      <p class="hint">Mouse: hold the wheel and drag = rotate about what is under the pointer &middot; Ctrl + wheel-drag or right drag = pan &middot; wheel = zoom to the pointer &middot; double-click the wheel or F = fit.</p>
+      <div class="row"><label class="chk" title="Command B90 at the machine and look down on the table: if it turned clockwise leave this ticked"><input type="checkbox" id="bDir" checked> B+ turns the table clockwise (seen from above)</label></div>
+      <p class="hint">The B direction is assumed, not taken from the machine. Check it once at the control and set it here; it is remembered.</p>
+      <div class="row"><button id="btnShot">Save picture of the view</button></div>
+    </section>
+    <section id="tab-jog" class="tab"><p class="hint">Move the machine by hand (machine coordinates, mm). Playback takes over again when you press play.</p><div id="jogList"></div></section>
+  </aside>
+
+  <footer>
+    <button id="btnStart" title="Back to the start">⏮</button>
+    <button id="btnPrev" title="Previous block">◀</button>
+    <button id="btnPlay" class="primary" title="Play / pause (space)">▶</button>
+    <button id="btnNext" title="Next block">▶|</button>
+    <button id="btnNextTool" title="Next tool change">T▶</button>
+    <label>Speed <select id="speedSel"><option>0.25</option><option selected>1</option><option>2</option><option>5</option><option>10</option><option>25</option><option>100</option><option>500</option></select>×</label>
+    <input id="timeline" type="range" min="0" max="1000" value="0" step="1">
+    <div id="clock">0:00 / 0:00</div>
+  </footer>
+</div>
+<script src="../vendor/three.min.js"></script>
+<script src="js/fanuc.js"></script>
+<script src="js/scene.js"></script>
+<script src="js/collide.js"></script>
+<script src="js/stock.js"></script>
+<script src="js/ops.js"></script>
+<script src="js/app.js"></script>
+<script src="js/report.js"></script>
+</body>
+</html>

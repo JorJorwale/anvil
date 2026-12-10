@@ -20,3 +20,8 @@ desktop/dist/
 # the collected addon live in Desktop\Output\Anvil Native, outside the repository
 desktop/native/build/
 desktop/native/node_modules/
+# the machine simulator's data (anvil/simulator): built from the shop's own files and the machine manual, kept out of
+# the repository; anvil/simulator/get-data.ps1 copies it in, desktop/stage.js bundles it when it is there
+anvil/simulator/machine/
+anvil/simulator/samples/
+anvil/simulator/fixtures/
