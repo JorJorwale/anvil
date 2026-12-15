@@ -999,6 +999,7 @@
     var body = pb.body, multi = body.polygons.some(function (p) { return p.body; });
     if (multi) body = CSG.fromPolygons(body.polygons.map(function (p) { var q = p.clone(); q.asmInner = p.body || 0; if (q.part == null) q.part = q.asmInner; return q; }));   // r10: a multibody part's bodies apart (Assembly partBody)
     var mesh = K.meshFromBody(body), out = { mesh: mesh, edges: K.bodyEdges(mesh), curves: null, normals: null };
+    setHidden(out, 'polys', body.polygons);   // (rfRG) what the mesh was made of, in order: placedPart
     // the inner body an edge bounds (a Flexible sub-assembly's pose moves it with that body): the one of a face holding
     // a single inner body, else (two merged faces) the polygon whose side it lies on
     var faceInner = multi ? mesh.faces.map(function (f) { var v = f.polys[0].asmInner; for (var j = 1; j < f.polys.length; j++) if (f.polys[j].asmInner !== v) return -1; return v; }) : null;
@@ -1029,6 +1030,122 @@
     try { Object.defineProperty(pb, '__asmEdges', { value: out, enumerable: false, configurable: true, writable: true }); } catch (e) { }
     return out;
   }
+  // (rfRG) placedPart(pb, pl, base) -> a record like partEdges' for a plain part where it is placed by pl, or null.
+  // Kernel.meshFromBody groups coplanar facets by a rounded plane key, and a placement can move a key across a
+  // rounding step: on an imported part with free-form faces (nearly one face per facet) a few facets of every
+  // instance merge or split (1 029 faces placed against the part's 1 038), the faces no longer lined up one to one,
+  // and the whole assembly fell back to the full search: bodyEdges and the smooth normals over 604 000 triangles,
+  // 26 s of a frozen window after opening a customer's 39-component STEP assembly. Here the part's polygons are
+  // grouped as the assembly groups them at pl (the arithmetic of Assembly worldBody, and the assembly's size for
+  // meshFromBody's plane tolerances, which grow with the body meshed), and the part's
+  // own edges and normals (base, found once) are filed under those faces: an edge of a split face goes to the piece
+  // holding a facet it bounds, an edge between two faces that merged is no edge, the normals are copied polygon by
+  // polygon. Local coordinates, as base. Kept per placement on the part build (__asmPlaced). A mirrored placement
+  // (its triangles are turned over) is left to the full search.
+  function placedPart(pb, pl, base) {
+    var polys = base.polys, bm = base.mesh, j, k;
+    if (!polys || !pl || !base.normals || det3(pl.R) < 0 || !K.bodyDiag) return null;
+    // the assembly's own size: meshFromBody takes its plane tolerances from the body it meshes
+    var am = App.mesh, diag = am.__asmDiag;
+    if (diag === undefined) setHidden(am, '__asmDiag', diag = App.build && App.build.body ? K.bodyDiag(App.build.body.polygons) : 0);
+    if (!(diag > 0)) return null;
+    var pk = plKey(pl) + '|' + diag, at = pb.__asmPlaced;
+    if (at && at.base === base && at.map[pk] !== undefined) return at.map[pk];
+    if (!at || at.base !== base || at.n >= 64) setHidden(pb, '__asmPlaced', at = { base: base, map: {}, n: 0 });
+    at.n++; at.map[pk] = null;
+    // the base mesh: the polygons of each face and the first triangle of each polygon
+    if (!base.facePolys || !base.polyTri) {
+      for (j = 0; j < polys.length; j++) polys[j].__ai = j;
+      var bt = new Int32Array(polys.length).fill(-1), okB = true;
+      var fp = bm.faces.map(function (fc) {
+        var t = fc.start;
+        var l = fc.polys.map(function (p) { var x = p.__ai; if (x == null) okB = false; else bt[x] = t; t += Math.max(0, p.vertices.length - 2); return x; });
+        if (t !== fc.start + fc.count) okB = false;
+        return l;
+      });
+      for (j = 0; j < polys.length; j++) delete polys[j].__ai;
+      if (!okB) return null;
+      setHidden(base, 'facePolys', fp); setHidden(base, 'polyTri', bt);
+    }
+    var R = pl.R, P = pl.P;
+    var world = CSG.fromPolygons(polys).transform(function (v) {
+      return new CSG.Vector(R[0] * v.x + R[1] * v.y + R[2] * v.z + P[0], R[3] * v.x + R[4] * v.y + R[5] * v.z + P[1], R[6] * v.x + R[7] * v.y + R[8] * v.z + P[2]);
+    }, false);
+    if (world.polygons.length !== polys.length) return null;
+    world.polygons.forEach(function (p, i) { p.__ai = i; });
+    var wm = K.meshFromBody(world, { diag: diag }), n = wm.triCount * 9, src = wm.positions64 || wm.positions, pos = new Float32Array(n);
+    for (var o = 0; o < n; o += 3) {   // Rᵀ (x − P)
+      var x = src[o] - P[0], y = src[o + 1] - P[1], z = src[o + 2] - P[2];
+      pos[o] = R[0] * x + R[3] * y + R[6] * z; pos[o + 1] = R[1] * x + R[4] * y + R[7] * z; pos[o + 2] = R[2] * x + R[5] * y + R[8] * z;
+    }
+    var faceOf = new Int32Array(polys.length).fill(-1), nrm = new Float32Array(n), bn = base.normals, bt2 = base.polyTri, ok = true;
+    var faces = wm.faces.map(function (fc, fi) {
+      var w = fc.normal, t = fc.start;
+      var idx = fc.polys.map(function (p) {
+        var ai = p.__ai, nt = Math.max(0, p.vertices.length - 2), from = bt2[ai] * 9, to = t * 9;
+        if (ai == null || from < 0 || Math.max(0, polys[ai].vertices.length - 2) !== nt) { ok = false; return -1; }
+        faceOf[ai] = fi;
+        for (var q = 0; q < nt * 9; q++) nrm[to + q] = bn[from + q];
+        t += nt;
+        return ai;
+      });
+      if (t !== fc.start + fc.count) ok = false;
+      return { normal: [R[0] * w[0] + R[3] * w[1] + R[6] * w[2], R[1] * w[0] + R[4] * w[1] + R[7] * w[2], R[2] * w[0] + R[5] * w[1] + R[8] * w[2]], start: fc.start, count: fc.count, polys: idx };
+    });
+    if (!ok) return null;
+    for (j = 0; j < faceOf.length; j++) if (faceOf[j] < 0) return null;
+    // each face of the part: the placed face it is in, or (split) its polygons
+    var fmap = base.facePolys.map(function (l) {
+      if (!l.length) return -1;
+      var f0 = faceOf[l[0]];
+      for (var q = 1; q < l.length; q++) if (faceOf[l[q]] !== f0) return l;
+      return f0;
+    });
+    var piece = function (pis, m) {   // the placed face of the facet (of a split face) whose boundary holds point m; flexEdges' piece
+      var bb = pis.bb;
+      if (!bb) {
+        bb = new Float64Array(pis.length * 6);
+        for (var b = 0; b < pis.length; b++) {
+          var ws = polys[pis[b]].vertices, o6 = b * 6;
+          bb[o6] = bb[o6 + 1] = bb[o6 + 2] = Infinity; bb[o6 + 3] = bb[o6 + 4] = bb[o6 + 5] = -Infinity;
+          for (var w = 0; w < ws.length; w++) {
+            var wp = ws[w].pos;
+            bb[o6] = Math.min(bb[o6], wp.x); bb[o6 + 1] = Math.min(bb[o6 + 1], wp.y); bb[o6 + 2] = Math.min(bb[o6 + 2], wp.z);
+            bb[o6 + 3] = Math.max(bb[o6 + 3], wp.x); bb[o6 + 4] = Math.max(bb[o6 + 4], wp.y); bb[o6 + 5] = Math.max(bb[o6 + 5], wp.z);
+          }
+        }
+        setHidden(pis, 'bb', bb);
+      }
+      for (var i = 0; i < pis.length; i++) {
+        var o2 = i * 6;
+        if (m[0] < bb[o2] - 1e-5 || m[1] < bb[o2 + 1] - 1e-5 || m[2] < bb[o2 + 2] - 1e-5 || m[0] > bb[o2 + 3] + 1e-5 || m[1] > bb[o2 + 4] + 1e-5 || m[2] > bb[o2 + 5] + 1e-5) continue;
+        var vs = polys[pis[i]].vertices;
+        for (var v = 0; v < vs.length; v++) {
+          var A = vs[v].pos, B = vs[(v + 1) % vs.length].pos;
+          if (K.pointSegmentDistance(m, [A.x, A.y, A.z], [B.x, B.y, B.z]) < 1e-6) return faceOf[pis[i]];
+        }
+      }
+      return faceOf[pis[0]];
+    };
+    var edges = [];
+    for (k = 0; k < base.edges.length; k++) {
+      var e = base.edges[k], fs2 = [], same = e.faces.length > 1;
+      for (j = 0; j < e.faces.length; j++) {
+        var fx = fmap[e.faces[j]];
+        fs2.push(typeof fx === 'number' ? fx : piece(fx, e.mid));
+        if (fs2[j] !== fs2[0]) same = false;
+      }
+      if (same) continue;   // between two faces that are one face here
+      var o3 = { a: e.a, b: e.b, ka: e.ka, kb: e.kb, faces: fs2, normals: e.normals, ins: e.ins, mid: e.mid, len: e.len, dir: e.dir, smooth: e.smooth, convex: e.convex };
+      if (e.seam) o3.seam = true;
+      if (e.inner != null) o3.inner = e.inner;
+      if (e.curve != null) o3.curve = e.curve;
+      edges.push(o3);
+    }
+    var out = { mesh: { positions: pos, normals: nrm, faces: faces, triCount: wm.triCount, faceOf: faceOf }, edges: edges, curves: base.curves, normals: nrm, composed: true, placed: pk, placedPart: true };
+    at.map[pk] = out;
+    return out;
+  }
   var K = window.Kernel;
   function setHidden(o, k, v) { try { Object.defineProperty(o, k, { value: v, enumerable: false, configurable: true, writable: true }); } catch (e) { o[k] = v; } }
   // the parts of mesh m (App.mesh of the assembly build): [{ c, pe, idx (world face indices), R, P }], or null when a
@@ -1044,23 +1161,31 @@
       var c = comps[i], pb = b.partBuilds[c.id], idx = byBody[i];
       if (!idx.length) continue;
       if (!pb || !pb.body) return null;
-      var pl = placeOf(c, offs), pe = partEdges(pb, pl), lf = pe.mesh.faces, R = pl.R;
-      if (lf.length !== idx.length) return null;
-      for (var k = 0; k < lf.length; k++) {
-        var wf = m.faces[idx[k]], v = lf[k].normal, n = [R[0] * v[0] + R[1] * v[1] + R[2] * v[2], R[3] * v[0] + R[4] * v[1] + R[5] * v[2], R[6] * v[0] + R[7] * v[1] + R[8] * v[2]];
-        if (wf.polys.length !== lf[k].polys.length || wf.count !== lf[k].count || Math.abs(n[0] - wf.normal[0]) + Math.abs(n[1] - wf.normal[1]) + Math.abs(n[2] - wf.normal[2]) > 1e-6) return null;
-        // the same corners in the same order (a mirrored instance whose triangles were turned over is not)
-        var ws = wf.start * 9, ls = lf[k].start * 9, lp = pe.mesh.positions, wp = m.positions, P = pl.P;
-        for (var q = 0; q < 9 && wf.count; q += 3) {
-          var x = lp[ls + q], y = lp[ls + q + 1], z = lp[ls + q + 2];
-          if (Math.abs(R[0] * x + R[1] * y + R[2] * z + P[0] - wp[ws + q]) + Math.abs(R[3] * x + R[4] * y + R[5] * z + P[1] - wp[ws + q + 1]) + Math.abs(R[6] * x + R[7] * y + R[8] * z + P[2] - wp[ws + q + 2]) > 1e-3) return null;
-        }
-      }
+      var pl = placeOf(c, offs), pe = partEdges(pb, pl), R = pl.R;
+      // (rfRG) a plain part whose faces group differently where it is placed: its record for this placement (placedPart)
+      if (!fits(pe, idx, pl) && !(!pe.composed && (pe = placedPart(pb, pl, pe)) && fits(pe, idx, pl))) return null;
       out.push({ c: c, pe: pe, idx: idx, R: R, P: pl.P });
     }
     setHidden(m, '__asmParts', out);
     return out;
   }
+  // the faces of record pe (partEdges / placedPart), placed by pl, are the faces idx of the assembly mesh m, one to one
+  function fits(pe, idx, pl) {
+    var m = App.mesh, lf = pe.mesh.faces, R = pl.R;
+    if (lf.length !== idx.length) return false;
+    for (var k = 0; k < lf.length; k++) {
+      var wf = m.faces[idx[k]], v = lf[k].normal, n = [R[0] * v[0] + R[1] * v[1] + R[2] * v[2], R[3] * v[0] + R[4] * v[1] + R[5] * v[2], R[6] * v[0] + R[7] * v[1] + R[8] * v[2]];
+      if (wf.polys.length !== lf[k].polys.length || wf.count !== lf[k].count || Math.abs(n[0] - wf.normal[0]) + Math.abs(n[1] - wf.normal[1]) + Math.abs(n[2] - wf.normal[2]) > 1e-6) return false;
+      // the same corners in the same order (a mirrored instance whose triangles were turned over is not)
+      var ws = wf.start * 9, ls = lf[k].start * 9, lp = pe.mesh.positions, wp = m.positions, P = pl.P;
+      for (var q = 0; q < 9 && wf.count; q += 3) {
+        var x = lp[ls + q], y = lp[ls + q + 1], z = lp[ls + q + 2];
+        if (Math.abs(R[0] * x + R[1] * y + R[2] * z + P[0] - wp[ws + q]) + Math.abs(R[3] * x + R[4] * y + R[5] * z + P[1] - wp[ws + q + 1]) + Math.abs(R[6] * x + R[7] * y + R[8] * z + P[2] - wp[ws + q + 2]) > 1e-3) return false;
+      }
+    }
+    return true;
+  }
+  UI.placedPartStats = function () { var p = App.mesh && App.mesh.__asmParts; return p ? { parts: p.length, placed: p.filter(function (x) { return x.pe.placedPart; }).length } : null; };   // tests (rfRG)
   UI.asmEdges = function (m) {
     var parts = meshParts(m);
     if (!parts) return null;

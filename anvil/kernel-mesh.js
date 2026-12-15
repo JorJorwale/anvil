@@ -147,10 +147,13 @@
   // lane panelperf (rfOE): work counters. meshFromBody / bodyEdges: calls; meshPolys / edgeFaces / edgePolys: the
   // polygons meshed and the faces and polygons bodyEdges outlined (a whole 1800-hole panel is 174 000 polygons a call)
   var meshStats = K.meshStats = { meshFromBody: 0, meshPolys: 0, bodyEdges: 0, edgeFaces: 0, edgePolys: 0, outlines: 0, outlinePolys: 0 };
-  function meshFromBody(body) {
+  // (rfRG) opts.diag: the size the plane tolerances are taken from, in place of this body's own diagonal: one part of
+  // an assembly meshed alone groups its facets as the assembly mesh does only with the assembly's diagonal
+  // (ui-assembly.js placedPart); Kernel.bodyDiag(polygons) gives a body's.
+  function meshFromBody(body, opts) {
     if (!body) return { positions: new Float32Array(0), normals: new Float32Array(0), faces: [], triCount: 0 };
     meshStats.meshFromBody++; meshStats.meshPolys += body.polygons.length;
-    var diag = bodyDiag(body.polygons), ptol = planeTol(diag), clusters = planeClusters(ptol), order = [];
+    var diag = opts && opts.diag > 0 ? opts.diag : bodyDiag(body.polygons), ptol = planeTol(diag), clusters = planeClusters(ptol), order = [];
     // rfHL: groups that are not flat are split into edge-connected, coplanar pieces. Flat faces (every example part's
     // planar faces: within 3e-10 of their plane, 2e-12 of the size) stay as they were; what the loose test wrongly joined
     // (the facets of a nearly flat stretch of a loft: 1e-6 .. 8e-4 off) does not, nor does any group of a curved B-rep face
@@ -2598,7 +2601,7 @@
   K.fitProbe = { on: true, last: null, lastP: null, soft: 0, where: null };
   // rfFP: on = check every fillet / chamfer result for open edges before returning it (see buildEdgeFeature)
   K.openGuard = { on: true };
-  K.buildEdgeFeature = buildEdgeFeature; K.meshFromBody = meshFromBody; K.meshQuality = meshQuality; K.faceOutline = faceOutline;
+  K.buildEdgeFeature = buildEdgeFeature; K.meshFromBody = meshFromBody; K.bodyDiag = bodyDiag; K.meshQuality = meshQuality; K.faceOutline = faceOutline;
   K.outlineOptions = outlineOptions; K.bodyEdges = bodyEdges; K.resolveEdges = resolveEdges; K.pointSegmentDistance = pointSegmentDistance; K.pickTol = pickTol;
   K.chamferSpec = rfNTspec; K.chamferFace = rfNTface; K.chamferAngleLeg = rfNTangleLeg;   // rfNT (the script, the PropertyManager's preview arrows and the OpenCascade engine read these)
   // ------------------------------------------------------------------ shared with the other kernel files (Kernel._)

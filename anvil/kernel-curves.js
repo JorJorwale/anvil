@@ -1778,67 +1778,134 @@
     // 2. weld corners (a grid of 1e-7 × the bounding diagonal) and list the faces at each vertex
     var lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], i, k;
     for (i = 0; i < nT * 9; i += 3) for (k = 0; k < 3; k++) { if (P[i + k] < lo[k]) lo[k] = P[i + k]; if (P[i + k] > hi[k]) hi[k] = P[i + k]; }
-    var q = Math.max(len(sub(hi, lo)) * 1e-7, 1e-12), ids = new Map(), vid = new Int32Array(nT * 3), nv = 0;
+    // (rfRG) the grid cells go in an open-addressing table of their three whole numbers: a string key per corner in a
+    // Map, and the Maps of the steps below, were most of the 6 s a 137 000 triangle imported part took. Ids are given
+    // in first-seen order, as before.
+    var q = Math.max(len(sub(hi, lo)) * 1e-7, 1e-12), vid = new Int32Array(nT * 3), nv = 0;
+    var wCap = 1024; while (wCap < nT) wCap *= 2;
+    var wX = new Float64Array(wCap), wY = new Float64Array(wCap), wZ = new Float64Array(wCap), wId = new Int32Array(wCap).fill(-1), wMask = wCap - 1;
+    var wHash = function (x, y, z) { var h = Math.imul(x | 0, 73856093) ^ Math.imul(y | 0, 19349663) ^ Math.imul(z | 0, 83492791); return h ^ (h >>> 15); };
+    var wGrow = function () {
+      var oX = wX, oY = wY, oZ = wZ, oId = wId, oCap = wCap;
+      wCap *= 2; wMask = wCap - 1;
+      wX = new Float64Array(wCap); wY = new Float64Array(wCap); wZ = new Float64Array(wCap); wId = new Int32Array(wCap).fill(-1);
+      for (var j = 0; j < oCap; j++) {
+        if (oId[j] === -1) continue;
+        var h = wHash(oX[j], oY[j], oZ[j]) & wMask;
+        while (wId[h] !== -1) h = (h + 1) & wMask;
+        wId[h] = oId[j]; wX[h] = oX[j]; wY[h] = oY[j]; wZ[h] = oZ[j];
+      }
+    };
+    var NAN_CELL = 8.98e307;   // a corner that is not a number: one cell of its own kind (the string key 'NaN' was)
     for (i = 0; i < nT * 3; i++) {
-      var key = Math.round(P[i * 3] / q) + ',' + Math.round(P[i * 3 + 1] / q) + ',' + Math.round(P[i * 3 + 2] / q), id = ids.get(key);
-      if (id == null) { id = nv++; ids.set(key, id); }
+      var rx = Math.round(P[i * 3] / q), ry = Math.round(P[i * 3 + 1] / q), rz = Math.round(P[i * 3 + 2] / q), id;
+      if (rx !== rx) rx = NAN_CELL;
+      if (ry !== ry) ry = NAN_CELL;
+      if (rz !== rz) rz = NAN_CELL;
+      var wh = wHash(rx, ry, rz) & wMask;
+      while ((id = wId[wh]) !== -1 && (wX[wh] !== rx || wY[wh] !== ry || wZ[wh] !== rz)) wh = (wh + 1) & wMask;
+      if (id === -1) {
+        id = nv++; wId[wh] = id; wX[wh] = rx; wY[wh] = ry; wZ[wh] = rz;
+        if (nv * 2 > wCap) wGrow();
+      }
       vid[i] = id;
     }
-    ids = null;
+    wX = wY = wZ = wId = null;
     var vfStart = new Int32Array(nv + 1), vfList, cnt = new Int32Array(nv);
     // faces at each vertex, without repeats (a triangle fan visits a vertex many times)
-    var seen = new Map();
-    for (i = 0; i < nT * 3; i++) { var sk = vid[i] * nf + faceOf[(i / 3) | 0]; if (!seen.has(sk)) { seen.set(sk, -1); cnt[vid[i]]++; } }
-    for (i = 0; i < nv; i++) vfStart[i + 1] = vfStart[i] + cnt[i];
-    vfList = new Int32Array(vfStart[nv]); cnt.fill(0);
-    seen.forEach(function (x, sk) { var v = Math.floor(sk / nf), f = sk - v * nf; vfList[vfStart[v] + cnt[v]++] = f; });
+    // (rfRG) meshFromBody lays the triangles out face after face, so a vertex meets one face's triangles in a row: the
+    // last face seen at the vertex tells a repeat. Any other layout: a Map of (vertex, face), as before.
+    var mono = true, fv, ff;
+    for (i = 1; i < nT && mono; i++) if (faceOf[i] < faceOf[i - 1]) mono = false;
+    if (mono) {
+      var lastF = new Int32Array(nv).fill(-1);
+      for (i = 0; i < nT * 3; i++) { fv = vid[i]; ff = faceOf[(i / 3) | 0]; if (lastF[fv] !== ff) { lastF[fv] = ff; cnt[fv]++; } }
+      for (i = 0; i < nv; i++) vfStart[i + 1] = vfStart[i] + cnt[i];
+      vfList = new Int32Array(vfStart[nv]); cnt.fill(0); lastF.fill(-1);
+      for (i = 0; i < nT * 3; i++) { fv = vid[i]; ff = faceOf[(i / 3) | 0]; if (lastF[fv] !== ff) { lastF[fv] = ff; vfList[vfStart[fv] + cnt[fv]++] = ff; } }
+    } else {
+      var seen = new Map();
+      for (i = 0; i < nT * 3; i++) { var sk = vid[i] * nf + faceOf[(i / 3) | 0]; if (!seen.has(sk)) { seen.set(sk, -1); cnt[vid[i]]++; } }
+      for (i = 0; i < nv; i++) vfStart[i + 1] = vfStart[i] + cnt[i];
+      vfList = new Int32Array(vfStart[nv]); cnt.fill(0);
+      seen.forEach(function (x, sk) { var v = Math.floor(sk / nf), f = sk - v * nf; vfList[vfStart[v] + cnt[v]++] = f; });
+      seen = null;
+    }
+    // the place of (vertex, face) in vfList: the next one after the last asked for at that vertex, nearly always
+    var vfCur = new Int32Array(nv);
+    for (i = 0; i < nv; i++) vfCur[i] = vfStart[i];
+    function slotOf(v, f) {
+      var s0 = vfStart[v], s1 = vfStart[v + 1], j = vfCur[v];
+      for (var n = s1 - s0; n > 0; n--) {
+        if (vfList[j] === f) { vfCur[v] = j; return j; }
+        if (++j === s1) j = s0;
+      }
+      return -1;
+    }
     // 3. classify candidates: neighbour pairs within the crease, curvature carried on from a neighbour
     var cosC = cos(SMOOTH.crease * D2R), cosE = cos(SMOOTH.exact * D2R), MIN_T = 1e-4;
-    function fnrm(fi) { return faces[fi].normal; }
-    function cdist(a, b) { var ca = faces[a].centroid, cb = faces[b].centroid; return Math.max(Math.hypot(ca[0] - cb[0], ca[1] - cb[1], ca[2] - cb[2]), 1e-12); }
-    var pairs = new Map(), k1 = new Float64Array(nf), k1o = new Int32Array(nf).fill(-1), k2 = new Float64Array(nf);
-    for (var v = 0; v < nv; v++) {
-      var s0 = vfStart[v], s1 = vfStart[v + 1];
-      for (var a = s0; a < s1; a++) for (var b = a + 1; b < s1; b++) {
-        var fa = vfList[a], fb = vfList[b];
-        if (kind[fa] < 0 || kind[fb] < 0) continue;
-        var pk = fa < fb ? fa * nf + fb : fb * nf + fa;
-        if (pairs.has(pk)) continue;
-        var c = dot(fnrm(fa), fnrm(fb));
-        if (c < cosC) { pairs.set(pk, -1); continue; }
-        var th = Math.acos(Math.min(1, c));
-        pairs.set(pk, th);
-        if (th < MIN_T) continue;
-        var kap = th / cdist(fa, fb);
-        [[fa, fb], [fb, fa]].forEach(function (ab) {
-          var x = ab[0];
-          if (kap > k1[x]) { k2[x] = k1[x]; k1[x] = kap; k1o[x] = ab[1]; } else if (kap > k2[x]) k2[x] = kap;
-        });
+    // (rfRG) the faces' normals and centres in flat arrays, and the neighbour pairs walked face by face: for face A,
+    // the faces above it at each of its vertices, each once (pStamp tells a face already met at another vertex of A).
+    // Nothing is kept per pair: one vertex of an imported thread's flank touches 2 466 faces, 3 million pairs, and a
+    // Map of them (then a table) was most of the 6 s that 137 000 triangle part took. The three passes below see the
+    // same pairs; what they work out does not depend on the order (k1 / k2 are the two largest of a face's turns).
+    var FN = new Float64Array(nf * 3), FC = new Float64Array(nf * 3);
+    for (i = 0; i < nf; i++) {
+      var fn0 = faces[i].normal, fc0 = faces[i].centroid;
+      if (fn0) { FN[i * 3] = fn0[0]; FN[i * 3 + 1] = fn0[1]; FN[i * 3 + 2] = fn0[2]; }
+      if (fc0) { FC[i * 3] = fc0[0]; FC[i * 3 + 1] = fc0[1]; FC[i * 3 + 2] = fc0[2]; }
+    }
+    function cdist(a, b) { return Math.max(Math.hypot(FC[a * 3] - FC[b * 3], FC[a * 3 + 1] - FC[b * 3 + 1], FC[a * 3 + 2] - FC[b * 3 + 2]), 1e-12); }
+    var fvStart = new Int32Array(nf + 1), fvList = new Int32Array(vfList.length), fvCnt = new Int32Array(nf), pStamp = new Int32Array(nf), pPass = 0;
+    for (i = 0; i < vfList.length; i++) fvStart[vfList[i] + 1]++;
+    for (i = 0; i < nf; i++) fvStart[i + 1] += fvStart[i];
+    for (var v = 0; v < nv; v++) for (i = vfStart[v]; i < vfStart[v + 1]; i++) fvList[fvStart[vfList[i]] + fvCnt[vfList[i]]++] = v;
+    // eachPair(want, fn): fn(A, B, cosine) for every pair A < B of faces sharing a vertex whose normals are within
+    // the crease; want(A) false leaves out the pairs of a face as the lower one, want2(A, B) one pair before its cosine
+    function eachPair(wantA, want2, fn) {
+      for (var A = 0; A < nf; A++) {
+        if (kind[A] < 0 || (wantA && !wantA(A))) continue;
+        var ax = FN[A * 3], ay = FN[A * 3 + 1], az = FN[A * 3 + 2], mark = ++pPass;
+        for (var jv = fvStart[A]; jv < fvStart[A + 1]; jv++) {
+          var pv = fvList[jv];
+          for (var jf = vfStart[pv], je = vfStart[pv + 1]; jf < je; jf++) {
+            var B = vfList[jf];
+            if (B <= A || pStamp[B] === mark) continue;
+            pStamp[B] = mark;
+            if (kind[B] < 0 || (want2 && !want2(A, B))) continue;
+            var c = ax * FN[B * 3] + ay * FN[B * 3 + 1] + az * FN[B * 3 + 2];
+            if (c >= cosC) fn(A, B, c);
+          }
+        }
       }
     }
+    var k1 = new Float64Array(nf), k1o = new Int32Array(nf).fill(-1), k2 = new Float64Array(nf);
+    eachPair(null, null, function (fa, fb, c) {
+      var th = Math.acos(Math.min(1, c));
+      if (th < MIN_T) return;
+      var kap = th / cdist(fa, fb);
+      if (kap > k1[fa]) { k2[fa] = k1[fa]; k1[fa] = kap; k1o[fa] = fb; } else if (kap > k2[fa]) k2[fa] = kap;
+      if (kap > k1[fb]) { k2[fb] = k1[fb]; k1[fb] = kap; k1o[fb] = fa; } else if (kap > k2[fb]) k2[fb] = kap;
+    });
     var occ = {};   // OpenCascade face id -> mesh faces it spans
     for (i = 0; i < nf; i++) if (bface[i] != null) occ[bface[i]] = (occ[bface[i]] || 0) + 1;
-    pairs.forEach(function (th, pk) {
-      if (th < MIN_T) return;
-      var fa = Math.floor(pk / nf), fb = pk - fa * nf;
-      [[fa, fb], [fb, fa]].forEach(function (ab) {
-        var F = ab[0], G = ab[1];
-        if (kind[F] !== 3) return;
-        var kG = k1o[G] === F ? k2[G] : k1[G];
-        if (kG > 0 && th >= SMOOTH.carry * cdist(F, G) * kG) kind[F] = 4;   // a facet (decided below)
-      });
+    eachPair(null, function (pfa, pfb) { return kind[pfa] === 3 || kind[pfb] === 3; }, function (pfa, pfb, c) {
+      var pth = Math.acos(Math.min(1, c)), kG;
+      if (pth < MIN_T) return;
+      if (kind[pfa] === 3) { kG = k1o[pfb] === pfa ? k2[pfb] : k1[pfb]; if (kG > 0 && pth >= SMOOTH.carry * cdist(pfa, pfb) * kG) kind[pfa] = 4; }   // a facet (decided below)
+      if (kind[pfb] === 3) { kG = k1o[pfa] === pfb ? k2[pfa] : k1[pfa]; if (kG > 0 && pth >= SMOOTH.carry * cdist(pfb, pfa) * kG) kind[pfb] = 4; }
     });
     for (i = 0; i < nf; i++) if (kind[i] === 3 && bface[i] != null && occ[bface[i]] > 1) kind[i] = 4;
     // rfFM: a loft's strips are triangulated unevenly (turns of 2.2°, 4.3°, 6.5° on the Funnel), so the carry test
     // missed a few facets, flat bands between smooth ones: a candidate between two facets of its own feature, each
     // within SMOOTH.exact, is one too (a plane beside a fillet belongs to another feature and stays flat)
     var tagOf = function (fi) { var p = faces[fi].polys && faces[fi].polys[0]; return p ? p.shared : null; }, nFac = new Int32Array(nf);
-    pairs.forEach(function (th, pk) {
-      if (th < MIN_T || th > SMOOTH.exact * D2R) return;
-      var fa = Math.floor(pk / nf), fb = pk - fa * nf;
-      if (tagOf(fa) == null || tagOf(fa) !== tagOf(fb)) return;
-      if (kind[fa] === 3 && kind[fb] === 4) nFac[fa]++;
-      if (kind[fb] === 3 && kind[fa] === 4) nFac[fb]++;
+    eachPair(null, function (pfa, pfb) { return (kind[pfa] === 3 && kind[pfb] === 4) || (kind[pfb] === 3 && kind[pfa] === 4); }, function (pfa, pfb, c) {
+      var pth = Math.acos(Math.min(1, c));
+      if (pth < MIN_T || pth > SMOOTH.exact * D2R) return;
+      if (tagOf(pfa) == null || tagOf(pfa) !== tagOf(pfb)) return;
+      if (kind[pfa] === 3 && kind[pfb] === 4) nFac[pfa]++;
+      if (kind[pfb] === 3 && kind[pfa] === 4) nFac[pfb]++;
     });
     for (i = 0; i < nf; i++) if (kind[i] === 3 && nFac[i] >= 2) kind[i] = 4;
     for (i = 0; i < nf; i++) { if (kind[i] === 4) kind[i] = 2; else if (kind[i] === 3) kind[i] = 0; }
@@ -1846,7 +1913,7 @@
     var need = new Uint8Array(nv), anyF = false;
     for (i = 0; i < nT * 3; i++) if (kind[faceOf[(i / 3) | 0]] === 2) { need[vid[i]] = 1; anyF = true; }
     if (!anyF) return chordBlend();
-    var acc = new Map();
+    var accV = new Float64Array(vfList.length * 3), accHas = new Uint8Array(vfList.length);   // (rfRG) per place in vfList
     for (var t = 0; t < nT; t++) {
       var f0 = faceOf[t];
       if (kind[f0] < 0) continue;
@@ -1860,10 +1927,10 @@
         if (!(lu > 0 && lw > 0)) continue;
         var ang = Math.acos(Math.max(-1, Math.min(1, (ux * wx + uy * wy + uz * wz) / (lu * lw))));
         if (!(ang > 0)) continue;
-        var ak = vi * nf + f0, sm = acc.get(ak);
-        if (!sm) acc.set(ak, sm = [0, 0, 0]);
-        var on = base + k * 3;
-        sm[0] += ang * out[on]; sm[1] += ang * out[on + 1]; sm[2] += ang * out[on + 2];
+        var sj = slotOf(vi, f0), on = base + k * 3;
+        if (sj < 0) continue;
+        accHas[sj] = 1;
+        accV[sj * 3] += ang * out[on]; accV[sj * 3 + 1] += ang * out[on + 1]; accV[sj * 3 + 2] += ang * out[on + 2];
       }
     }
     // 5. facet corners
@@ -1881,8 +1948,7 @@
       for (var j3 = vfStart[vv]; j3 < vfStart[vv + 1]; j3++) {
         var G3 = vfList[j3];
         if (kind[G3] !== 2 || bface[G3] !== B) continue;
-        var g3 = acc.get(vv * nf + G3);
-        if (g3) { s[0] += g3[0]; s[1] += g3[1]; s[2] += g3[2]; }
+        if (accHas[j3]) { s[0] += accV[j3 * 3]; s[1] += accV[j3 * 3 + 1]; s[2] += accV[j3 * 3 + 2]; }
       }
       var sl3 = Math.hypot(s[0], s[1], s[2]);
       ok = sl3 > 1e-12 ? [s[0] / sl3, s[1] / sl3, s[2] / sl3, s] : null;
@@ -1913,16 +1979,17 @@
       for (k = 0; k < 3; k++) {
         var vv = vid[t * 3 + k], ex = [0, 0, 0], fs = [0, 0, 0], nEx = 0;
         for (var j2 = vfStart[vv]; j2 < vfStart[vv + 1]; j2++) {
-          var G = vfList[j2], g = acc.get(vv * nf + G);
-          if (!g || kind[G] < 0) continue;
-          var gl = Math.hypot(g[0], g[1], g[2]);
+          var G = vfList[j2];
+          if (!accHas[j2] || kind[G] < 0) continue;
+          var g0 = accV[j2 * 3], g1 = accV[j2 * 3 + 1], g2 = accV[j2 * 3 + 2];
+          var gl = Math.hypot(g0, g1, g2);
           if (!(gl > 0)) continue;
-          var cg = (g[0] * nF[0] + g[1] * nF[1] + g[2] * nF[2]) / gl;
+          var cg = (g0 * nF[0] + g1 * nF[1] + g2 * nF[2]) / gl;
           if (kind[G] === 2) {
             if (G !== F && cg < cosC) continue;
             if (G !== F && bface[F] != null && bface[G] !== bface[F]) continue;
-            fs[0] += g[0]; fs[1] += g[1]; fs[2] += g[2];
-          } else if (cg >= cosE) { ex[0] += g[0]; ex[1] += g[1]; ex[2] += g[2]; nEx++; }
+            fs[0] += g0; fs[1] += g1; fs[2] += g2;
+          } else if (cg >= cosE) { ex[0] += g0; ex[1] += g1; ex[2] += g2; nEx++; }
         }
         if (!nEx && bface[F] != null && occ[bface[F]] > 1) {
           var on3 = occVertexNormal(vv, bface[F]);
@@ -1937,14 +2004,16 @@
     // 6. rfFM: corners no other face shares (a boolean's split points inside a facet, T-junctions on its sides) only
     // had the facet's own flat normal, so a record-less facet cut into pieces (the Funnel's shelled loft: 617 of
     // 1742 inner triangles) shaded in bands; they blend the facet's shared corners' normals by inverse square distance
-    var anchors = new Map(), took = new Set();
+    var anchors = new Map(), took = new Uint8Array(vfList.length);
     for (t = 0; t < nT; t++) {
       F = faceOf[t];
       if (kind[F] !== 2) continue;
       for (k = 0; k < 3; k++) {
         vv = vid[t * 3 + k];
-        if (vfStart[vv + 1] - vfStart[vv] < 2 || took.has(vv * nf + F)) continue;
-        took.add(vv * nf + F);
+        if (vfStart[vv + 1] - vfStart[vv] < 2) continue;
+        var tj = slotOf(vv, F);
+        if (tj < 0 || took[tj]) continue;
+        took[tj] = 1;
         var an = anchors.get(F);
         if (!an) anchors.set(F, an = []);
         var po = t * 9 + k * 3;
