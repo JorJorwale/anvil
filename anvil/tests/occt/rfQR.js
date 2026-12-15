@@ -6,7 +6,7 @@
   var qrIN = function (T, R, k) { return 'p.units("in");\np.sheet(' + T + ', ' + R + ', ' + k + ');\n'; };
   var qrRect = function (W, H) { return 'p.sketch("Top").rect(0, -' + H + ', ' + W + ', ' + H + ').end().baseFlange();\n'; };
   var qrFl4 = function (T, W, H, L, o) { return [[W / 2, T, 0], [W, T, H / 2], [W / 2, T, H], [0, T, H / 2]].map(function (e) { return 'p.flange(' + L + ', [' + JSON.stringify(e) + '], ' + JSON.stringify(o) + ');\n'; }).join(''); };
-  var qrHole = function (l, r) { return 'p.sketch("Top")' + l.map(function (c) { return '.circle(' + c[0] + ', ' + (-c[1]) + ', ' + r + ')'; }).join('') + '.end().extrude(1, { cut: true, through: true, both: true });\n'; };
+  var qrHole = function (l, r) { return 'p.sketch("Top")' + l.map(function (c) { return '.circle(' + c[0] + ', ' + (-c[1]) + ', ' + r + ')'; }).join('') + '.end().extrude(1, { cut: true, throughAll: true, both: true });\n'; };
   var qrOpen = function (pts, d) { return 'p.sketch("Front").polyline(' + JSON.stringify(pts) + ', false).end().baseFlange(null, { depth: ' + d + ' });\n'; };
   var qrArea = function (fl) { return fl.loops.reduce(function (s, l, i) { return s + (i ? -1 : 1) * Math.abs(K.signedArea(l)); }, 0); };
   var qrBends = function (fl) { return fl.bends.map(function (b) { return (+b.angle).toFixed(3) + '/' + (+b.R).toFixed(5); }).sort().join(' '); };
@@ -26,7 +26,7 @@
     ['flange on a slanted edge 11 ga', qrIN(qrT11, 0.12, 0.4) + 'p.sketch("Top").polyline([[0, 0], [4, 0], [3, -2], [0, -2]], true).end().baseFlange();\np.flange(1, [[3.5, ' + qrT11 + ', 1]], {});\n', [1.5, qrT11, 1]],
     ['Cross-Break panel', qrIN(qrT20, qrT20, 0.5) + qrRect(4, 2) + 'p.flange(0.75, [[2, ' + qrT20 + ', 0]], {});\np.crossBreak([1, ' + qrT20 + ', 1], { radius: 0.25, angle: 2 });\n', [1, qrT20, 1]],
     ['flange with a profile (gusset end)', qrIN(qrT16, qrT16, 0.5) + qrRect(6, 3) + 'p.flange(1, [[3, ' + qrT16 + ', 0]], { position: "inside", relief: "rect", startPoint: [0, ' + qrT16 + ', 0], profile: { entities: [{t:"line",x1:0,y1:0,x2:5,y2:0},{t:"line",x1:5,y1:0,x2:3.5,y2:1.5},{t:"line",x1:3.5,y1:1.5,x2:0,y2:1.5},{t:"line",x1:0,y1:1.5,x2:0,y2:0}] } });\n', [3, qrT16, 1.5]],
-    ['L bracket 3 mm, Material Inside, holes', 'p.units("mm");\np.sheet(3, 3, 0.5);\n' + qrRect(100, 50) + 'p.flange(40, [[50, 3, 0]], { position: "inside" });\n' + qrHole([[25, 8], [75, 8]], 4), [50, 3, 30]],
+    ['L bracket 3 mm, Material Inside, holes', 'p.units("mm");\np.sheet(3, 3, 0.5);\n' + qrRect(100, 50) + 'p.flange(40, [[50, 3, 0]], { position: "inside" });\n' + qrHole([[25, 12], [75, 12]], 4), [50, 3, 30]],
     ['U channel 11 ga R .12 K .33, Material Inside', qrIN(qrT11, 0.12, 0.33) + qrRect(6, 3) + 'p.flange(1.25, [[3, ' + qrT11 + ', 0], [3, ' + qrT11 + ', 3]], { position: "inside" });\n', [3, qrT11, 1.5]]
   ];
   for (var qrP of QR_PARTS) for (var qrNurbs of [false, true]) {

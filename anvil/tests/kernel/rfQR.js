@@ -90,7 +90,7 @@
       return out.join(', ');
     });
     test('rfQR: the corpus through STEP and Insert Bends, blank = own to 1e-6: L 16 ga K .44 with holes .2 from the bend, U 1.5 mm K .4, Z 135 + 45 degrees 11 ga K .33, hat 20 ga, Closed Corners, closed + open Hems, Jog, Miter Flange L, partial flange, profile flange, slanted edge, Cross-Break', function () {
-      var hole = function (l, r) { return 'p.sketch("Top")' + l.map(function (c) { return '.circle(' + c[0] + ', ' + (-c[1]) + ', ' + r + ')'; }).join('') + '.end().extrude(1, { cut: true, through: true, both: true });\n'; };
+      var hole = function (l, r) { return 'p.sketch("Top")' + l.map(function (c) { return '.circle(' + c[0] + ', ' + (-c[1]) + ', ' + r + ')'; }).join('') + '.end().extrude(1, { cut: true, throughAll: true, both: true });\n'; };
       var open = function (pts, d) { return 'p.sketch("Front").polyline(' + JSON.stringify(pts) + ', false).end().baseFlange(null, { depth: ' + d + ' });\n'; };
       var n = 0;
       [[IN(T16, T16, 0.44) + rfQRrect(4, 2) + 'p.flange(1.5, [[2, ' + T16 + ', 0]], {});\n' + hole([[1, 0.3], [3, 0.3], [2, 1.5]], 0.125), [2, T16, 1.2]],

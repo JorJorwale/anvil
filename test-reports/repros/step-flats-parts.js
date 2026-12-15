@@ -4,7 +4,7 @@
 function IN(T, R, K) { return 'p.units("in");\np.sheet(' + T + ', ' + R + ', ' + K + ');\n'; }
 function MM(T, R, K) { return 'p.units("mm");\np.sheet(' + T + ', ' + R + ', ' + K + ');\n'; }
 function rect(W, H) { return 'p.sketch("Top").rect(0, -' + H + ', ' + W + ', ' + H + ').end().baseFlange();\n'; }
-function holes(list, r) { return 'p.sketch("Top")' + list.map((c) => '.circle(' + c[0] + ', ' + (-c[1]) + ', ' + r + ')').join('') + '.end().extrude(1, { cut: true, through: true, both: true });\n'; }
+function holes(list, r) { return 'p.sketch("Top")' + list.map((c) => '.circle(' + c[0] + ', ' + (-c[1]) + ', ' + r + ')').join('') + '.end().extrude(1, { cut: true, throughAll: true, both: true });\n'; }
 function tray(T, W, H, L, opts) { return [[W / 2, T, 0], [W, T, H / 2], [W / 2, T, H], [0, T, H / 2]].map((e) => 'p.flange(' + L + ', [' + JSON.stringify(e) + '], ' + JSON.stringify(opts) + ');\n').join(''); }
 function open(pts, depth) { return 'p.sketch("Front").polyline(' + JSON.stringify(pts) + ', false).end().baseFlange(null, { depth: ' + depth + ' });\n'; }
 function line(p, q) { return { t: 'line', x1: p[0], y1: p[1], x2: q[0], y2: q[1] }; }
@@ -13,7 +13,7 @@ function poly(pts) { return pts.map((p, i) => line(p, pts[(i + 1) % pts.length])
 const T16 = 0.0598, T11 = 0.1196, T20 = 0.0359;
 const parts = [
   { id: 'L16', name: 'L bracket 16 ga, K .44, holes .2 from the bend', code: IN(T16, T16, 0.44) + rect(4, 2) + 'p.flange(1.5, [[2, ' + T16 + ', 0]], {});\n' + holes([[1, 0.3], [3, 0.3], [2, 1.5]], 0.125), fixed: [2, T16, 1.2] },
-  { id: 'Lmm3', name: 'L bracket 3 mm, R 3, K .5, mm', code: MM(3, 3, 0.5) + rect(100, 50) + 'p.flange(40, [[50, 3, 0]], { position: "inside" });\n' + holes([[25, 8], [75, 8]], 4), fixed: [50, 3, 30] },
+  { id: 'Lmm3', name: 'L bracket 3 mm, R 3, K .5, mm', code: MM(3, 3, 0.5) + rect(100, 50) + 'p.flange(40, [[50, 3, 0]], { position: "inside" });\n' + holes([[25, 12], [75, 12]], 4), fixed: [50, 3, 30] },
   { id: 'U15', name: 'U channel 1.5 mm, R 1.5, K .4, holes near both bends', code: MM(1.5, 1.5, 0.4) + rect(100, 60) + 'p.flange(30, [[50, 1.5, 0], [50, 1.5, 60]], {});\n' + holes([[25, 6], [75, 54], [50, 30]], 3), fixed: [50, 1.5, 30] },
   { id: 'U11', name: 'U channel 11 ga, R .12, K .33, inside', code: IN(T11, 0.12, 0.33) + rect(6, 3) + 'p.flange(1.25, [[3, ' + T11 + ', 0], [3, ' + T11 + ', 3]], { position: "inside" });\n', fixed: [3, T11, 1.5] },
   { id: 'Z135', name: 'Z with a 135 and a 45 degree bend, 11 ga, K .33', code: IN(T11, 0.12, 0.33) + open([[0, 0], [2, 0], [1, 1], [1, 2.5]], 3), fixed: [1, 0, 1.5] },
