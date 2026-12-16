@@ -110,11 +110,12 @@ jobs:
         run: node anvil/headless/anvil.js example --all --occt
       - name: OpenCascade test page
         run: node anvil/headless/ui-smoke.js http://localhost:8812/tests/occt-tests.html --timeout 1500
-      # the STEP -> flat DXF tools (headless/step-*.js): the DXF audit's corner rule, the batch tool (rfSA, writes into the
-      # runner's temp folder) and real corners / real circles from sketch and STEP on both kernels (rfSB)
+      # the STEP -> flat DXF tools (headless/step-*.js): the DXF audit's corner rule, the batch tool (rfSA; it writes only
+      # on the local C: volume by its own rule, and the runner's temp folder is on D:, so into the user profile) and real
+      # corners / real circles from sketch and STEP on both kernels (rfSB)
       - name: STEP flat tools
         run: |
           node anvil/headless/step-corner-audit.js
-          mkdir -p "$RUNNER_TEMP/step-flats"
-          node anvil/headless/step-test.js "$RUNNER_TEMP/step-flats"
+          mkdir -p "$USERPROFILE/step-flats"
+          node anvil/headless/step-test.js "$USERPROFILE/step-flats"
           node anvil/headless/step-corner-test.js --polylines --slots --consumers
