@@ -756,6 +756,76 @@
     return out;
   }
 
+  // ---- rfRH: which segments of a profile loop are real straight edges of the sketch. A profile loop is a list of
+  // points: a chord of a circle and a side of a 16-sided polygon look alike in it. loop.seg / loop.fseg name the
+  // chords of circles, arcs, splines and ellipses; lineSegments names the segments that lie on a STRAIGHT edge an
+  // entity was drawn with (a line, a side of a rectangle, polygon or polyline, a straight side of a slot). What is
+  // neither (a text outline's chords) stays unknown. The walls extruded from them carry polygon.planar (csg.js), and
+  // the flat pattern keeps the corners where two such walls meet (kernel-sheetmetal.js flatTruePlanes).
+  // straightEdges(e) -> [[ax, ay, bx, by]]
+  function straightEdges(e) {
+    if (e.t === 'line') return [[e.x1, e.y1, e.x2, e.y2]];
+    if (e.t !== 'rect' && e.t !== 'crect' && e.t !== 'poly' && e.t !== 'polyline' && e.t !== 'slot') return [];
+    var cvs = e.t === 'slot' ? entityCurves(e) : [], out = [];
+    if (e.t === 'slot' && !cvs.length) return [];
+    entityPolylines(e, true).forEach(function (pl) {
+      var P = pl.pts, n = P.length, seg = cvs.length ? curveSegments(P, cvs) : null, m = pl.closed ? n : n - 1;
+      if (e.t === 'slot' && !seg) return;
+      for (var i = 0; i < m; i++) { var q = P[(i + 1) % n]; if (!seg || seg[i] < 0) out.push([P[i][0], P[i][1], q[0], q[1]]); }
+    });
+    return out;
+  }
+  // straightIndex(edges) -> { list, at(p) -> indices of the edges with an end at p }
+  function straightIndex(edges) {
+    var map = new Map();
+    function key(x, y) { return Math.round(x * 1e6) + ',' + Math.round(y * 1e6); }
+    edges.forEach(function (E, k) {
+      [key(E[0], E[1]), key(E[2], E[3])].forEach(function (kk) { var l = map.get(kk); if (l) l.push(k); else map.set(kk, [k]); });
+    });
+    return { list: edges, at: function (p) { return map.get(key(p[0], p[1])); }, budget: 2e6 };
+  }
+  // lineSegments(pts, index, seg, fseg) -> [bool] per segment i -> i + 1 (true: it lies on a straight edge), or null
+  // when none does. A segment is looked up by its ends first (an edge the loop took whole); one that a crossing cut
+  // short is searched among all the edges while the sketch's budget lasts.
+  function lineSegments(pts, index, seg, fseg) {
+    var S = index.list, n = pts.length, out = null;
+    function on(E, p, q) {
+      var dx = E[2] - E[0], dy = E[3] - E[1], L = Math.hypot(dx, dy);
+      if (!(L > 1e-12)) return false;
+      var tol = 1e-7 * Math.max(1, L);
+      dx /= L; dy /= L;
+      function ok(r) { var x = (r[0] - E[0]) * dx + (r[1] - E[1]) * dy, y = (r[1] - E[1]) * dx - (r[0] - E[0]) * dy; return Math.abs(y) <= tol && x >= -tol && x <= L + tol; }
+      return ok(p) && ok(q);
+    }
+    for (var i = 0; i < n; i++) {
+      if ((seg && seg[i] >= 0) || (fseg && fseg[i] && fseg[i] !== -1)) continue;
+      var p = pts[i], q = pts[(i + 1) % n], hit = false, c, k;
+      c = index.at(p);
+      if (c) for (k = 0; k < c.length && !hit; k++) hit = on(S[c[k]], p, q);
+      if (!hit) { c = index.at(q); if (c) for (k = 0; k < c.length && !hit; k++) hit = on(S[c[k]], p, q); }
+      if (!hit && index.budget > S.length) { index.budget -= S.length; for (k = 0; k < S.length && !hit; k++) hit = on(S[k], p, q); }
+      if (hit) { if (!out) { out = []; for (var j = 0; j < n; j++) out.push(false); } out[i] = true; }
+    }
+    return out;
+  }
+
+  // markProfileLines(sketch, profile): pts.ln on every loop of a profile built another way than sketchProfile (a
+  // feature's selected contours: contourProfile), from the same entities sketchProfile takes
+  function markProfileLines(sketch, profile) {
+    var straight = [];
+    (sketch.entities || []).forEach(function (e) {
+      if (e.construction || noProfileEntity(sketch, e) || (e.t === 'line' && e.infinite) || e.t === 'text') return;
+      straightEdges(e).forEach(function (E) { straight.push(E); });
+    });
+    if (!straight.length) return profile;
+    var ix = straightIndex(straight);
+    (profile.loops || []).forEach(function (loop) {
+      var ln = loop.pts && loop.pts.length >= 3 ? lineSegments(loop.pts, ix, loop.seg, loop.fseg) : null;
+      if (ln) Object.defineProperty(loop.pts, 'ln', { value: ln, enumerable: false, writable: true, configurable: true });
+    });
+    return profile;
+  }
+
   // Characteristic points for snapping (endpoints, centers, midpoints).
   function entitySnapPoints(e) {
     switch (e.t) {
@@ -1013,7 +1083,7 @@
   // closed } | { t: 'ellipse', cx, cy, rx, ry, rot, full }) with loop.fseg[i] = [free index, parameter at i, at i+1]
   // for each segment on one (-1 elsewhere): OpenCascade builds them as true B-spline / ellipse edges.
   function sketchProfile(sketch) {
-    var loops = [], chains = [], warnings = [], curves = [], free = [];
+    var loops = [], chains = [], warnings = [], curves = [], free = [], straight = [];
     syncTextPaths(sketch);   // sketch-text: text along a line / arc follows it
     (sketch.entities || []).forEach(function (e) {
       if (e.construction || noProfileEntity(sketch, e)) return;   // sketch-layers: ETCH / BEND make no region
@@ -1021,11 +1091,13 @@
       if (e.t === 'text' && e.mode !== 'outline') return;   // sketch-text: single-stroke (Etch) text is open marking, never a region
       curves = curves.concat(entityCurves(e));
       if (isFree(e)) { var fr = freeRecord(e); if (fr) free.push(fr); }
+      straightEdges(e).forEach(function (E) { straight.push(E); });   // rfRH
       entityPolylines(e, true).forEach(function (pl) {
         if (pl.closed) loops.push(dedupeLoop(pl.pts));
         else chains.push(pl.pts);
       });
     });
+    var straightIx = straight.length ? straightIndex(straight) : null;
     if (chains.length) {
       var ch = chainSegments(chains);
       loops = loops.concat(ch.loops);
@@ -1071,6 +1143,10 @@
       if (seg) loop.seg = seg;
       var fseg = free.length ? freeSegments(pts, free) : null;
       if (fseg) loop.fseg = fseg;
+      // rfRH: the segments that are straight edges of the sketch, on the point list itself (pts.ln: prism reads it
+      // from the loop it is given; a copy of the points, an offset or a draft, has none and its walls stay unknown)
+      var ln = straightIx ? lineSegments(pts, straightIx, seg, fseg) : null;
+      if (ln) { if (pts === l) pts = loop.pts = l.slice(); Object.defineProperty(pts, 'ln', { value: ln, enumerable: false, writable: true, configurable: true }); }
       out.push(loop);
     });
     if (zero) warnings.push(zero === 1 ? '1 zero-area contour was ignored.' : zero + ' zero-area contours were ignored.');
@@ -1657,7 +1733,7 @@
     var prof = { loops: loops, warnings: [] };
     if (loops.some(function (l) { return l.seg; })) prof.curves = regions.curves;
     if (loops.some(function (l) { return l.fseg; })) prof.free = (regions.frees || []).map(function (F) { return F.rec; });
-    return prof;
+    return markProfileLines(sketch, prof);   // rfRH: the picked contours' straight edges
   }
   function contourSketch(f, sketch) {
     if (!f || !Array.isArray(f.contours) || !f.contours.length || !sketch) return sketch;

@@ -440,6 +440,7 @@ var Exchange = (function () {
   function fanPolygons(pos, polys) {
     var tris = [], faces = [], fmap = {}, vol = 0, splitT = [], triPoly = [];
     var triSurf = polys.some(function (p) { return p.srf != null; }) ? [] : null;
+    var triPln = polys.some(function (p) { return p.pln; }) ? [] : null;   // rfRH: 1 for a triangle of a polygon on a PLANE face (p.pln)
     function P(i) { return [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]]; }
     polys.forEach(function (p) {
       var idx = p.idx, n = idx.length, collinear = false;
@@ -462,6 +463,7 @@ var Exchange = (function () {
         if (p.split) splitT.push(t);
         triPoly.push(p.src != null ? p.src : -1);
         if (triSurf) triSurf.push(p.srf != null ? p.srf : null);
+        if (triPln) triPln.push(p.pln ? 1 : 0);
         var A = a * 3, B = b * 3, C = c * 3, b0 = pos[B], b1 = pos[B + 1], b2 = pos[B + 2], c0 = pos[C], c1 = pos[C + 1], c2 = pos[C + 2];
         vol += (pos[A] * (b1 * c2 - b2 * c1) + pos[A + 1] * (b2 * c0 - b0 * c2) + pos[A + 2] * (b0 * c1 - b1 * c0)) / 6;
       }
@@ -475,11 +477,12 @@ var Exchange = (function () {
         for (var k = 0; k < n; k++) tri(ci, idx[k], idx[(k + 1) % n]);
       }
     });
-    tris = dropFoldedPairs(tris, splitT, faces, triSurf ? [triPoly, triSurf] : [triPoly]);
+    tris = dropFoldedPairs(tris, splitT, faces, [triPoly, triSurf, triPln].filter(Boolean));
     // open edges of the triangle mesh (0 for a closed body)
     var open = triOpenCount(tris);
     var res = { positions: pos, triangles: tris, faces: faces, openEdges: open, volume: vol, triPoly: triPoly };   // triPoly[t]: the body polygon of triangle t
     if (triSurf) res.triSurf = triSurf;
+    if (triPln) res.triPln = triPln;
     return res;
   }
   // the distinct directed edges of a triangle list with no reverse twin (0 for a closed body)
@@ -4475,6 +4478,7 @@ var Exchange = (function () {
       // lane QY: an axis-aligned plane face (clampMoved holds moved points to it where it is the box's side)
       for (var ak = 0; ak < 3; ak++) if (Math.abs(Math.abs(normal[ak]) - 1) < 1e-9) (out.flats || (out.flats = [])).push(ak, loops[outerIdx][0][ak]);
       for (var t = t0; t < out.tris.length; t += 3) out.recs.push(null);
+      out.lastPlane = true;   // rfRH: these triangles are a PLANE face of the file
     }
     // lane importbend: what a B-spline surface is ({ plane: n } | { cyl: S, flip } | null), once per surface entity
     var surfKinds = {};
@@ -5863,16 +5867,16 @@ var Exchange = (function () {
       // opts.trace (an array): one { face, surf, out, from, to } per face read, its triangles out.tris[from .. to) (for
       // finding which face leaves an edge open; nothing reads it here)
       var shellTris = shells.map(function (sh) {
-        var out = { pos: [], tris: [], recs: [], free: [], fid: [] };
+        var out = { pos: [], tris: [], recs: [], free: [], fid: [], pln: [] };
         shellFaces(sh).forEach(function (fr) {
           var t0 = out.tris.length, r0 = out.recs.length;
-          out.lastFree = null;
+          out.lastFree = null; out.lastPlane = false;
           faceTriangles(fr, out);
           if (faceCountRefused()) refuseCurved();   // lane QY: at the first face refused
           // lane MR: the triangles of a free-form face carry its index in out.free (fid, -1 elsewhere)
           var fk = -1;
           if (out.lastFree && out.recs.length > r0) { fk = out.free.length; out.free.push(out.lastFree); }
-          for (var rk = r0; rk < out.recs.length; rk++) out.fid.push(fk);
+          for (var rk = r0; rk < out.recs.length; rk++) { out.fid.push(fk); out.pln.push(out.lastPlane ? 1 : 0); }   // rfRH: pln, 1 on a PLANE face
           if (opts.trace) { var tf0 = ent(fr), ta = tf0 && (args(tf0, 'ADVANCED_FACE') || args(tf0, 'FACE_SURFACE')), ts = ta && ta[2] && ent(ta[2]); opts.trace.push({ face: fr && fr.r, surf: ts ? ts.t || 'complex' : '', out: out, from: t0, to: out.tris.length }); }
         });
         clampMoved(out);
@@ -5888,12 +5892,13 @@ var Exchange = (function () {
     structure = opts.assembly ? productStructure() : null;
     // placedSolid(info, T, label) -> the solid's triangles placed by T (null when it has none)
     function placedSolid(info, T, label) {
-      var sid = info.sid, sol = { name: label, positions: [], triangles: [], recs: [], free: [], fid: [] }, memo = [];
+      var sid = info.sid, sol = { name: label, positions: [], triangles: [], recs: [], free: [], fid: [], pln: [] }, memo = [];
       info.shellTris.forEach(function (sh, si) {
         sh.recs.forEach(function (F) { sol.recs.push(F ? mapRecord(F, memo, function (p) { return tfPoint(T, p); }, function (d) { return tfDir(T, d); }, 1) : null); });
         var f0 = sol.free.length;
         sh.free.forEach(function (fr) { sol.free.push(mapFree(fr, function (p) { return tfPoint(T, p); }, function (d) { return tfDir(T, d); }, 1)); });
         sh.fid.forEach(function (x) { sol.fid.push(x < 0 ? -1 : x + f0); });
+        for (var pk = 0; pk < sh.recs.length; pk++) sol.pln.push(sh.pln && sh.pln.length === sh.recs.length ? sh.pln[pk] : 0);
         var base = sol.positions.length / 3, t0 = sol.triangles.length;
         for (var q = 0; q < sh.pos.length; q += 3) { var p = tfPoint(T, [sh.pos[q], sh.pos[q + 1], sh.pos[q + 2]]); sol.positions.push(p[0], p[1], p[2]); }
         for (var t = 0; t < sh.tris.length; t++) sol.triangles.push(sh.tris[t] + base);
@@ -5903,6 +5908,7 @@ var Exchange = (function () {
       });
       if (!sol.recs.some(Boolean)) delete sol.recs;
       if (!sol.free.length) { delete sol.free; delete sol.fid; }
+      if (sol.pln.length * 3 !== sol.triangles.length || !sol.pln.some(Boolean)) delete sol.pln;
       if (solidColor[sid]) sol.color = solidColor[sid];
       return sol.triangles.length ? sol : null;
     }
@@ -6313,18 +6319,20 @@ var Exchange = (function () {
     return finishImport('stl', opts, out, 1, warnings);
   }
   // recs (optional): one record per soup triangle, kept for the triangles that survive (result.recs)
-  function weldSoup(soup, recs, fid) {   // fid (lane MR): one free-form face index per soup triangle, kept likewise (result.fid)
-    var pos = [], tris = [], map = {}, keep = recs ? [] : null, keepF = fid ? [] : null;
+  // pln (rfRH): 1 per soup triangle of a PLANE face, kept likewise (result.pln)
+  function weldSoup(soup, recs, fid, pln) {   // fid (lane MR): one free-form face index per soup triangle, kept likewise (result.fid)
+    var pos = [], tris = [], map = {}, keep = recs ? [] : null, keepF = fid ? [] : null, keepP = pln ? [] : null;
     for (var i = 0; i < soup.length; i += 3) {
       var k = wkey(soup[i], soup[i + 1], soup[i + 2]), v = map[k];
       if (v == null) { v = map[k] = pos.length / 3; pos.push(soup[i], soup[i + 1], soup[i + 2]); }
       tris.push(v);
     }
     var clean = [];
-    for (var t = 0; t < tris.length; t += 3) if (tris[t] !== tris[t + 1] && tris[t + 1] !== tris[t + 2] && tris[t] !== tris[t + 2]) { clean.push(tris[t], tris[t + 1], tris[t + 2]); if (keep) keep.push(recs[t / 3]); if (keepF) keepF.push(fid[t / 3]); }
+    for (var t = 0; t < tris.length; t += 3) if (tris[t] !== tris[t + 1] && tris[t + 1] !== tris[t + 2] && tris[t] !== tris[t + 2]) { clean.push(tris[t], tris[t + 1], tris[t + 2]); if (keep) keep.push(recs[t / 3]); if (keepF) keepF.push(fid[t / 3]); if (keepP) keepP.push(pln[t / 3]); }
     var res = { positions: pos, triangles: clean };
     if (keep) res.recs = keep;
     if (keepF) res.fid = keepF;
+    if (keepP) res.pln = keepP;
     return res;
   }
   // connected components of a triangle mesh (by shared vertices); a component with negative volume whose box sits
@@ -6610,7 +6618,7 @@ var Exchange = (function () {
       var tol = format === 'step' ? 1e-6 : Math.max(1e-6, ext * 1e-6);
       var polys = [], memo = [];
       var recs = sol.recs ? sol.recs.map(function (F) { return F ? mapRecord(F, memo, function (p) { return scale(p, s); }, function (d) { return d; }, s) : null; }) : null;
-      var w = weldSoup(expand(pos, sol.triangles), recs, sol.fid);
+      var w = weldSoup(expand(pos, sol.triangles), recs, sol.fid, sol.pln);
       // lane stepreal2: two triangles on the same three vertices, wound opposite ways, are a fold of no volume (two
       // faces meeting in a cusp each cut the same sliver off their shared boundary): both go, their edges cancel
       var twin = {}, dead = null;
@@ -6629,6 +6637,7 @@ var Exchange = (function () {
         var poly = { idx: [a, b, c], n: nn, w: dot(nn, pa) };
         if (w.recs && w.recs[t / 3]) poly.srf = w.recs[t / 3];
         if (w.fid) { poly.fid = w.fid[t / 3]; poly.src = polys.length; }
+        if (w.pln && w.pln[t / 3]) poly.pln = 1;
         polys.push(poly);
       }
       splitTJunctions(w.positions, polys, tol);
@@ -6654,6 +6663,10 @@ var Exchange = (function () {
       if (sol.color) solid.color = sol.color;
       if (m.triSurf) solid.curves = curvesOf(m.triSurf);
       if (freeFaces && freeFaces.length) { solid.free = packFree(freeFaces); solid.free.runs = tagRuns(freeTri); }
+      // rfRH: the triangles that lie on a PLANE face of the file, as runs [tag, count, …] (1 = plane). A hole with 16
+      // flat walls and a round one read alike as facets; solidCSG marks these polygons `planar` (csg.js) and the flat
+      // pattern keeps the corners where two of them meet.
+      if (m.triPln && m.triPln.length * 3 === compact.triangles.length && m.triPln.some(Boolean)) solid.planes = tagRuns(m.triPln);
       out.push(solid);
     });
     if (open) warnings.push(open + ' open edge' + (open === 1 ? '' : 's') + ': the mesh is not closed, so cuts and bosses against it may fail.');
@@ -6750,6 +6763,7 @@ var Exchange = (function () {
       if (s.color && parseColor(s.color)) out.color = String(s.color);   // lane NO2: the file's colour of this solid
       // the triangles' analytic surface records (curved faces of a STEP file): { surfs, recs, tri (base64 U32) }
       if (s.curves && s.curves.surfs) out.curves = { surfs: s.curves.surfs, recs: s.curves.recs || [], tri: typeof s.curves.tri === 'string' ? s.curves.tri : encodeU32(s.curves.tri || []) };
+      if (Array.isArray(s.planes) && s.planes.length) out.planes = s.planes.slice();   // rfRH: the PLANE faces' triangles (runs)
       // lane MR: the free-form faces' true surfaces and edges (written back by the STEP writer; nothing else reads them)
       if (s.free && s.free.faces) {
         if (s.free.v) out.free = { v: s.free.v, edges: s.free.edges, faces: s.free.faces, runs: s.free.runs || tagRuns(freeTags(s.free)) };   // (lane MX: version 2, packFree)
@@ -6764,14 +6778,16 @@ var Exchange = (function () {
   // solidCSG(featureSolid) -> CSG of its triangles, outward (flipped when the signed volume is negative)
   var csgCache = [];
   function solidCSG(s) {
-    var key = (typeof s.vertices === 'string' ? s.vertices : JSON.stringify(s.vertices || s.positions)) + '|' + (typeof s.triangles === 'string' ? s.triangles : JSON.stringify(s.triangles)) + (s.curves ? '|' + JSON.stringify(s.curves) : '');
+    var key = (typeof s.vertices === 'string' ? s.vertices : JSON.stringify(s.vertices || s.positions)) + '|' + (typeof s.triangles === 'string' ? s.triangles : JSON.stringify(s.triangles)) + (s.curves ? '|' + JSON.stringify(s.curves) : '') + (s.planes ? '|p' + s.planes.join(',') : '');
     for (var c = 0; c < csgCache.length; c++) if (csgCache[c].key === key) return csgCache[c].csg.clone();
     var m = solidMesh(s), p = m.positions, t = m.triangles, flip = signedVolume(p, t) < 0, polys = [], recs = curveRecords(s.curves);
+    var pln = Array.isArray(s.planes) ? freeTags({ runs: s.planes }) : null;   // rfRH
+    if (pln && pln.length * 3 !== t.length) pln = null;
     for (var i = 0; i + 2 < t.length; i += 3) {
       var ids = flip ? [t[i], t[i + 2], t[i + 1]] : [t[i], t[i + 1], t[i + 2]];
       var vs = ids.map(function (k) { return new CSG.Vertex(new CSG.Vector(p[k * 3], p[k * 3 + 1], p[k * 3 + 2])); });
       var poly = CSG.Polygon.tryCreate ? CSG.Polygon.tryCreate(vs, null) : new CSG.Polygon(vs);
-      if (poly) { if (recs && recs[i / 3]) poly.surf = recs[i / 3]; polys.push(poly); }
+      if (poly) { if (recs && recs[i / 3]) poly.surf = recs[i / 3]; else if (pln && pln[i / 3]) poly.planar = true; polys.push(poly); }
     }
     var csg = CSG.fromPolygons(polys);
     csgCache.unshift({ key: key, csg: csg });

@@ -89,9 +89,13 @@ function checkFlat(K, mesh, flat, holes, T) {
 }
 
 function exportFlat(K, flat, units, marks) {
-  const text=K.exportDXFFlat(flat,units,{version:'R2000',style:'entities',bendLines:marks,
-    bendLayers:'split',etch:false,notes:false});
-  const audit=Dxf.audit(text,{units}), c=audit.check;
+  const options={version:'R2000',style:'entities',bendLines:marks,
+    bendLayers:'split',etch:false,notes:false};
+  const text=K.exportDXFFlat(flat,units,options);
+  const corners=flat.corners?.length ? K.flatDXFCorners?.(flat,units,options) : [];
+  if (!Array.isArray(corners) || corners.length!==(flat.corners?.length||0))
+    throw Error('Could not account for every source corner in DXF coordinates');
+  const audit=Dxf.audit(text,{units,corners,requireCorners:true}), c=audit.check;
   if (!audit.ok || !c.ok) throw Error('DXF audit: '+audit.errors.concat(c.errors).join(' '));
   if (c.loops.length!==flat.loops.length || c.loops.some(l=>!l.closed) ||
       c.loops.filter(l=>l.layer==='OUTLINE').length!==1) throw Error('DXF profile count or closure mismatch');

@@ -224,7 +224,12 @@
       for (var j = 0; j <= 12; j++) { var b = -Math.PI / 2 + j / 12 * Math.PI; slot.push([20 + 3 * Math.cos(b), 3 * Math.sin(b)]); }
       for (var k2 = 0; k2 <= 12; k2++) { var c2 = Math.PI / 2 + k2 / 12 * Math.PI; slot.push([10 + 3 * Math.cos(c2), 3 * Math.sin(c2)]); }
       slot = slot.slice(3).concat(slot.slice(0, 3));                                     // the seam inside an end arc
-      var cv = DW.flatCurves([circ, sq, slot], 30);
+      // rfRH: the flat view draws each loop as the flat DXF writes it (Kernel.dxfLoopCurves); this view's own fitter, which
+      // this test pins, is what is left for a loop the DXF fitter gives up on (flatCurves.fitter = 'own' asks for it)
+      var cvDxf = DW.flatCurves([circ, sq, slot], 30);
+      assert(cvDxf.circles.length === 0 && cvDxf.arcs.length === 3 && cvDxf.lines.length === 2 + 4 + 2, 'as the DXF: the hole with a stray vertex is the arc the laser would cut and two lines to the stray point, not a clean circle: ' + cvDxf.circles.length + ' circles, ' + cvDxf.arcs.length + ' arcs, ' + cvDxf.lines.length + ' lines');
+      DW.flatCurves.fitter = 'own';
+      try { var cv = DW.flatCurves([circ, sq, slot], 30); } finally { delete DW.flatCurves.fitter; }
       assert(cv.circles.length === 1 && Math.abs(cv.circles[0].r - 0.1405) < 1e-6 && Math.abs(cv.circles[0].c[0] - 2) < 1e-6, 'circle ' + JSON.stringify(cv.circles));
       assert(cv.lines.length === 4 + 2, 'square 4 lines + slot 2: ' + cv.lines.length);
       assert(cv.arcs.length === 2 && cv.arcs.every(function (a) { return Math.abs(a.r - 3) < 1e-9 && Math.abs(a.a1 - a.a0 - 180) < 1e-6; }), 'slot ends ' + JSON.stringify(cv.arcs));

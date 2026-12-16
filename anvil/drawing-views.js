@@ -755,8 +755,29 @@
   // runs of 3 or more chords whose vertices lie on one circle, turning the same way by under 30° each, are arcs (slot
   // ends, rounded corners) and the rest are lines. Vertices are on the true curve to rounding (tessellation vertices),
   // so the tolerance is tight: r · 2e-4 + diag · 1e-7.
-  function flatCurves(loops, diag) {
+  // rfRH: corners (the flat's real corners, Kernel.flatPattern's flat.corners): no circle or arc runs through one, so
+  // a 16-sided hole is drawn as its 16 sides
+  function flatCurves(loops, diag, corners) {
     var out = { lines: [], circles: [], arcs: [] }, eps = diag * 1e-7 + 1e-12;
+    var hardAt = corners && corners.length && K.cornerLookup ? K.cornerLookup(corners) : null;
+    // rfRH: the view draws what the laser cuts: each loop goes through the flat DXF's own fitter (Kernel.dxfLoopCurves,
+    // with the flat's corners) and only a loop it gives up on is fitted here. This view's own fitter holds a run to a
+    // circle through three of its points within r x 2e-4, and four points that mirror each other always lie on one:
+    // the last chord of a slot's end, its straight side and the first chord of the other end became one arc of R 109
+    // on a 20 mm slot, .46 mm off the side at its middle (found by the GPT agent, slot-matrix.js: 19 of 48 slots).
+    var dxfTol = flatCurves.fitter !== 'own' && K.dxfLoopCurves && K.DXF_TOL ? (hardAt ? Object.assign({}, K.DXF_TOL, { corner: hardAt }) : K.DXF_TOL) : null;
+    function fromDxf(loop) {
+      var cv = null;
+      try { cv = K.dxfLoopCurves(loop, dxfTol); } catch (e) { cv = null; }
+      if (!cv) return false;
+      if (cv.circle) { out.circles.push({ c: cv.circle.c, r: cv.circle.r, body: 0 }); return true; }
+      cv.segs.forEach(function (sg) {
+        if (sg.t === 'line') { out.lines.push([sg.a[0], sg.a[1], sg.b[0], sg.b[1], 0]); return; }
+        var t0 = Math.atan2(sg.a[1] - sg.c[1], sg.a[0] - sg.c[0]) * 180 / Math.PI, sw = sg.sweep * 180 / Math.PI;
+        out.arcs.push({ c: sg.c, r: sg.r, a0: sw > 0 ? t0 : t0 + sw, a1: sw > 0 ? t0 + sw : t0, body: 0, src: 'arc', fit: true });
+      });
+      return true;
+    }
     function circ3(A, B, C) {
       var d = 2 * (A[0] * (B[1] - C[1]) + B[0] * (C[1] - A[1]) + C[0] * (A[1] - B[1]));
       if (Math.abs(d) < 1e-18) return null;
@@ -782,15 +803,20 @@
     }
     function turn(a, b, c) { var ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - b[0], vy = c[1] - b[1]; return Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy); }
     loops.forEach(function (loop) {
+      if (dxfTol && fromDxf(loop)) return;
       // drop repeated vertices and vertices lying on the straight line between their neighbours (CSG splits)
       var p = [];
-      loop.forEach(function (q) { if (!p.length || Math.hypot(q[0] - p[p.length - 1][0], q[1] - p[p.length - 1][1]) > eps) p.push([q[0], q[1]]); });
-      if (p.length > 1 && Math.hypot(p[0][0] - p[p.length - 1][0], p[0][1] - p[p.length - 1][1]) <= eps) p.pop();
+      loop.forEach(function (q) {
+        var h = hardAt ? hardAt(q) : false;
+        if (!p.length || Math.hypot(q[0] - p[p.length - 1][0], q[1] - p[p.length - 1][1]) > eps) { var q2 = [q[0], q[1]]; if (h) q2.hard = true; p.push(q2); } else if (h) p[p.length - 1].hard = true;
+      });
+      if (p.length > 1 && Math.hypot(p[0][0] - p[p.length - 1][0], p[0][1] - p[p.length - 1][1]) <= eps) { if (p[p.length - 1].hard) p[0].hard = true; p.pop(); }
+      var anyHard = p.some(function (q) { return q.hard; });
       for (var changed = true; changed && p.length > 3;) {
         changed = false;
         for (var i = 0; i < p.length && p.length > 3; i++) {
           var A = p[(i + p.length - 1) % p.length], B = p[i], C = p[(i + 1) % p.length], L = Math.hypot(C[0] - A[0], C[1] - A[1]);
-          if (L < eps) continue;
+          if (L < eps || B.hard) continue;
           var off = Math.abs((C[0] - A[0]) * (B[1] - A[1]) - (C[1] - A[1]) * (B[0] - A[0])) / L, t = ((B[0] - A[0]) * (C[0] - A[0]) + (B[1] - A[1]) * (C[1] - A[1])) / (L * L);
           if (off <= eps && t > 0 && t < 1) { p.splice(i, 1); changed = true; i--; }
         }
@@ -798,7 +824,7 @@
       var n = p.length;
       if (n < 3) return;
       // a whole circle: a least-squares fit that nearly every vertex sits on, the vertices all round it
-      if (n >= 8) {
+      if (n >= 8 && !anyHard) {
         var f = kasa(p);
         for (var pass = 0; f && pass < 3; pass++) {
           var tolC = f.r * 2e-4 + eps, inl = p.filter(function (q) { return Math.abs(Math.hypot(q[0] - f.c[0], q[1] - f.c[1]) - f.r) <= tolC; });
@@ -820,6 +846,7 @@
       // start at the sharpest corner, so no arc is split by the loop's seam
       var s0 = 0, best = -1, tns = [];
       for (var k = 0; k < n; k++) { var tk = turn(p[(k + n - 1) % n], p[k], p[(k + 1) % n]); tns.push(tk); if (Math.abs(tk) > best) { best = Math.abs(tk); s0 = k; } }
+      if (anyHard) for (var kh = 0; kh < n; kh++) if (p[kh].hard) { s0 = kh; best = Math.PI; break; }   // a real corner: no arc passes it, start there
       // q[i..j] is one arc: on the circle through its ends and middle, turning one way by 0.1–30° per chord
       function arcOf(q, i, j) {
         var C = circ3(q[i], q[Math.floor((i + j) / 2)], q[j]);
@@ -827,6 +854,7 @@
         var tolA = C.r * 2e-4 + eps, sg = 0;
         for (var m = i; m <= j; m++) if (Math.abs(Math.hypot(q[m][0] - C.c[0], q[m][1] - C.c[1]) - C.r) > tolA) return null;
         for (var m2 = i + 1; m2 < j; m2++) {
+          if (q[m2].hard) return null;
           var tt = turn(q[m2 - 1], q[m2], q[m2 + 1]);
           if (Math.abs(tt) < 0.1 * Math.PI / 180 || Math.abs(tt) > Math.PI / 6) return null;
           if (!sg) sg = tt > 0 ? 1 : -1; else if (tt * sg < 0) return null;
@@ -851,7 +879,7 @@
         }
         // an arc the loop's seam split in two (a loop with no sharp corner, such as a slot) is one arc
         var fA = seq[0], lA = seq[seq.length - 1];
-        if (seq.length > 1 && !fA.line && !lA.line && Math.hypot(fA.c[0] - lA.c[0], fA.c[1] - lA.c[1]) <= fA.r * 1e-4 + eps && Math.abs(fA.r - lA.r) <= fA.r * 1e-4 + eps && fA.sw * lA.sw > 0) {
+        if (seq.length > 1 && !fA.line && !lA.line && !q[0].hard && Math.hypot(fA.c[0] - lA.c[0], fA.c[1] - lA.c[1]) <= fA.r * 1e-4 + eps && Math.abs(fA.r - lA.r) <= fA.r * 1e-4 + eps && fA.sw * lA.sw > 0) {
           lA.sw += fA.sw; seq.shift();
         }
         return seq;
@@ -983,7 +1011,7 @@
         try { flat = K.flatPattern(m2, b2, K.meshFromBody(b2.body)); fb = b2; } catch (e3) { throw err || e3; }
       }
       var P = flat.plane, bb = flat.bbox, diag = Math.hypot(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]) || 1;
-      var cv = flatCurves(flat.loops, diag), src = bendSources(flat, model, fb, diag);
+      var cv = flatCurves(flat.loops, diag, flat.corners), src = bendSources(flat, model, fb, diag);
       // (rfAB) origin: the base sketch plane's origin, so a point of the base maps to the flat as to2D(plane, p)
       res = { units: units, frame: { e: P.n.slice(), u: P.x.slice(), v: P.y.slice() }, origin: (P.origin || [0, 0, 0]).slice(), lines: cv.lines, circles: cv.circles, arcs: cv.arcs,
         bends: flat.bends.map(function (b, i) {

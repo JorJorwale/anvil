@@ -37,6 +37,11 @@
     }
   }
 
+  // rfRH: the walls of a loop's straight sketch edges are true planes (loop.ln: kernel-sketch.js lineSegments)
+  function markLines(sides, loop) {
+    var ln = loop && loop.ln;
+    if (ln) for (var i = 0; i < sides.length; i++) if (ln[i] && sides[i] && !sides[i].surf) sides[i].planar = true;
+  }
   function prism(loop, plane, a, b, shared, cv) {
     var polys = [], n = loop.length, sides = [];
     var na = scale(plane.n, a), nb = scale(plane.n, b);
@@ -52,6 +57,7 @@
       sides.push(poly([bottom[i], bottom[j], top[j], top[i]], shared));
     }
     tagSides(sides, cv, function (C) { return cylSurf(plane, C); });
+    markLines(sides, loop);
     sides.forEach(function (p) { if (p) polys.push(p); });
     return ensureOutward(polys);
   }
@@ -303,6 +309,7 @@
       for (j = 0; j < n; j++) { var b3 = to3D(plane, L[j][0], L[j][1]); bottom[j] = add(b3, nlo); top[j] = add(b3, nhi); }
       for (j = 0; j < n; j++) { var m = (j + 1) % n; sides.push(poly([bottom[j], bottom[m], top[m], top[j]], f.id)); }
       tagSides(sides, loopCurves(profile, loops[l]), function (C) { return cylSurf(plane, C); });
+      markLines(sides, L);
       return sides.filter(function (s) { return s; });
     }
     return plateCore(body, plane, pts, wallsOf, range);

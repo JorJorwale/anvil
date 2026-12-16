@@ -22,6 +22,11 @@
   //      moved onto the perpendicular bisector of its ends, so both ends lie on it exactly), a whole loop of such
   //      chords is a circle;
   //   4. straight runs left are merged into one line (a vertex within 1e-4 of the line through its neighbours goes).
+  // rfRH, real corners: step 3 cannot tell an arc's chords from the sides of a regular polygon (a 16-sided hole left
+  // as a CIRCLE, 15 equal edges on a semicircle as one ARC). Where the caller knows which vertices are real corners
+  // (tol.corner: a lookup made by cornerLookup from Kernel.flatPattern's flat.corners or Kernel.faceCorners: two true
+  // plane walls of the model meet there) no arc, circle or fitted piece runs through one and no merge removes one.
+  // A vertex that is not listed is "unknown" and is treated as before.
   // The writer emits a circle as CIRCLE and any other loop as one closed polyline with bulges (style 'polyline', the
   // default: joined end to end by construction; POLYLINE + VERTEX in R12, LWPOLYLINE in R2000) or as LINE and ARC
   // entities that share their end points (style 'entities').
@@ -42,37 +47,63 @@
     var t = ((b1[0] - a1[0]) * vy - (b1[1] - a1[1]) * vx) / den;
     return [a1[0] + ux * t, a1[1] + uy * t];
   }
+  // cornerLookup(corners, eps?) -> function (q) -> whether [x, y] q is one of the points `corners` (within eps on
+  // both axes, default 1e-7), or null without corners. The points sit in cells of 10 eps under a small-integer hash;
+  // a hit is checked by distance, so a hash collision costs time only.
+  function cornerLookup(corners, eps) {
+    if (!corners || !corners.length) return null;
+    var E = eps > 0 ? eps : 1e-7, H = 10 * E, map = new Map();
+    function hk(ix, iy) { return Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663); }
+    corners.forEach(function (c) {
+      var k = hk(Math.floor(c[0] / H), Math.floor(c[1] / H)), l = map.get(k);
+      if (l) l.push(c); else map.set(k, [c]);
+    });
+    return function (q) {
+      var x0 = Math.floor((q[0] - E) / H), x1 = Math.floor((q[0] + E) / H), y0 = Math.floor((q[1] - E) / H), y1 = Math.floor((q[1] + E) / H);
+      for (var ix = x0; ix <= x1; ix++) for (var iy = y0; iy <= y1; iy++) {
+        var l = map.get(hk(ix, iy));
+        if (l) for (var j = 0; j < l.length; j++) if (Math.abs(l[j][0] - q[0]) <= E && Math.abs(l[j][1] - q[1]) <= E) return true;
+      }
+      return false;
+    };
+  }
   function dropCollinear(pts, tol) {
     for (var again = true; again && pts.length > 3;) {
       again = false;
       for (var i = 0; i < pts.length && pts.length > 3; i++) {
+        if (pts[i].hard) continue;   // rfRH: a real corner stays, however little the outline turns there
         var o = offLine(pts[i], pts[(i + pts.length - 1) % pts.length], pts[(i + 1) % pts.length]);
         if (o.inside && o.d <= tol) { pts.splice(i, 1); i--; again = true; }
       }
     }
     return pts;
   }
-  // cleanLoop(pts, weld) -> the loop's vertices without duplicates, slivers and on-line points (steps 1 and 2)
-  function cleanLoop(pts, weld) {
+  // cleanLoop(pts, weld, corner?) -> the loop's vertices without duplicates, slivers and on-line points (steps 1 and 2)
+  // rfRH: with `corner` (cornerLookup) a vertex that is a real corner carries .hard = true and is never moved or
+  // dropped: a segment between two real corners is never welded however short (a 96-sided hole of Ø.012 keeps its 96
+  // sides), and a short segment with one real corner collapses onto that corner
+  function cleanLoop(pts, weld, corner) {
     var p = [];
     (pts || []).forEach(function (q) {
       if (!q || !isFinite(q[0]) || !isFinite(q[1])) return;
+      var h = corner ? corner(q) : false;
       q = [+q[0], +q[1]];
-      if (!p.length || dist2(p[p.length - 1], q) > 1e-12) p.push(q);
+      if (h) q.hard = true;
+      if (!p.length || dist2(p[p.length - 1], q) > 1e-12) p.push(q); else if (h) p[p.length - 1].hard = true;
     });
-    while (p.length > 1 && dist2(p[0], p[p.length - 1]) <= 1e-12) p.pop();
+    while (p.length > 1 && dist2(p[0], p[p.length - 1]) <= 1e-12) { if (p[p.length - 1].hard) p[0].hard = true; p.pop(); }
     // collapse the shortest segment under `weld` first, onto the corner its neighbours meet at when that is near
     for (;;) {
       var n = p.length, best = -1, bl = Infinity;
       if (n < 3) break;
-      for (var i = 0; i < n; i++) { var l = dist2(p[i], p[(i + 1) % n]); if (l <= weld && l < bl) { bl = l; best = i; } }
+      for (var i = 0; i < n; i++) { var l = dist2(p[i], p[(i + 1) % n]); if (l <= weld && l < bl && !(p[i].hard && p[(i + 1) % n].hard)) { bl = l; best = i; } }
       if (best < 0) break;
       var a = p[best], b = p[(best + 1) % n], X = null;
       if (n >= 4) {
         X = crossLines(p[(best + n - 1) % n], a, b, p[(best + 2) % n]);
         if (X && (dist2(X, a) > 10 * weld || dist2(X, b) > 10 * weld)) X = null;
       }
-      p[best] = X || [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      p[best] = a.hard ? a : b.hard ? b : X || [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
       p.splice((best + 1) % n, 1);
     }
     return dropCollinear(p, DXF_TOL.onLine);
@@ -167,6 +198,7 @@
           if (L.t !== 'line') continue;
           var E = dir > 0 ? s.b : s.a, Q = dir > 0 ? L.b : L.a;
           if (dist2(dir > 0 ? L.a : L.b, E) > 1e-12) continue;
+          if (E.hard) continue;   // rfRH: the arc ends at a real corner
           if (Math.abs(dist2(s.c, Q) - s.r) > snap * (1 + s.r)) continue;
           var phi = wrapPi(Math.atan2(Q[1] - s.c[1], Q[0] - s.c[0]) - Math.atan2(E[1] - s.c[1], E[0] - s.c[0]));
           if (phi * (s.ccw ? 1 : -1) * dir <= 0 || Math.abs(phi) > 1.5 * Math.abs(s.sweep) / s.n) continue;
@@ -208,7 +240,7 @@
     // spline corners went into one arc of R 829, 1.9 mm off the edge at its middle)
     var smooth = segs.map(function (s, j) {
       var t = segs[(j + 1) % N], ls = dist2(s.a, s.b), lt = dist2(t.a, t.b);
-      return s.t === 'line' && t.t === 'line' && Math.abs(turn(s, t)) <= tol.maxStep && Math.max(ls, lt) <= 4 * Math.min(ls, lt);
+      return s.t === 'line' && t.t === 'line' && !s.b.hard && Math.abs(turn(s, t)) <= tol.maxStep && Math.max(ls, lt) <= 4 * Math.min(ls, lt);
     });
     var start = smooth.indexOf(false);
     if (start < 0) start = 0; else start = (start + 1) % N;
@@ -287,10 +319,14 @@
 
   // dxfLoopCurves(loop, tol?) -> { circle: { c, r } } | { segs: [{ t: 'line', a, b } | { t: 'arc', a, b, c, r, ccw,
   // sweep }] } (closed, in loop order, each segment starting where the last ended) | null for a degenerate loop
+  // rfRH: with tol.corner the result also has .hard: the loop's real corners as the writer keeps them (after the weld)
   function dxfLoopCurves(loop, tol) {
     tol = tol || DXF_TOL;
-    var p = cleanLoop(loop, tol.weld), n = p.length, i, k;
+    var p = cleanLoop(loop, tol.weld, tol.corner), n = p.length, i, k;
     if (n < 3) return null;
+    var hard = tol.corner ? p.map(function (q) { return !!q.hard; }) : null;
+    if (hard && !hard.some(Boolean)) hard = null;
+    function done(res) { if (res && hard) res.hard = p.filter(function (q) { return q.hard; }); return res; }
     var L = [], T = [];
     for (i = 0; i < n; i++) L.push(dist2(p[i], p[(i + 1) % n]));
     for (i = 0; i < n; i++) {
@@ -301,13 +337,13 @@
     function sameLen(a, b) { return Math.abs(L[a] - L[b]) <= 1e-7 + 1e-4 * Math.max(L[a], L[b]); }
     function sameTurn(a, b) { return Math.abs(a - b) <= 1e-7 + 1e-3 * Math.abs(b); }
     // inner[k]: vertex k lies inside a run of chords (a small turn between two chords of equal length)
-    var inner = T.map(function (t, j) { return Math.abs(t) > 1e-9 && Math.abs(t) <= tol.maxStep && sameLen((j + n - 1) % n, j); });
+    var inner = T.map(function (t, j) { return !(hard && hard[j]) && Math.abs(t) > 1e-9 && Math.abs(t) <= tol.maxStep && sameLen((j + n - 1) % n, j); });
     if (n >= 8 && inner.every(Boolean) && T.every(function (t) { return sameTurn(t, T[0]); })) {
       var fc = fitCircle(p);
       if (fc && fc.err <= fitTol(fc.r)) return { circle: { c: fc.c, r: fc.r } };
     }
     // lane RB: a hole a STEP reader tessellated with uneven steps (its last chord the remainder) is a circle too
-    function smallTurn(v, s) { return Math.abs(T[v]) > 1e-9 && Math.abs(T[v]) <= tol.maxStep && T[v] * s > 0; }
+    function smallTurn(v, s) { return !(hard && hard[v]) && Math.abs(T[v]) > 1e-9 && Math.abs(T[v]) <= tol.maxStep && T[v] * s > 0; }
     if (n >= 8 && T.every(function (t, j) { return smallTurn(j, T[0]); })) {
       var fu = fitCircle(p);
       if (fu && fu.err <= fitTol(fu.r)) return { circle: { c: fu.c, r: fu.r } };
@@ -358,7 +394,7 @@
     // (lane RB: a sharp corner first: a vertex that is only not inside an equal-length run may be inside an arc whose end
     // chords differ, and the arc would be cut there)
     var s0 = -1;
-    for (k = 0; k < n && s0 < 0; k++) if (Math.abs(T[k]) > tol.maxStep) s0 = k;
+    for (k = 0; k < n && s0 < 0; k++) if (Math.abs(T[k]) > tol.maxStep || (hard && hard[k])) s0 = k;
     // (no corner at all, a slot whose arcs meet its sides tangentially: the end of a segment much longer than both its
     // neighbours, a straight side, where an arc starts)
     if (s0 < 0) {
@@ -399,12 +435,12 @@
       again = false;
       for (i = 0; i < segs.length; i++) {
         var j = (i + 1) % segs.length, s = segs[i], t2 = segs[j];
-        if (s.t !== 'line' || t2.t !== 'line') continue;
+        if (s.t !== 'line' || t2.t !== 'line' || s.b.hard) continue;
         var ol = offLine(s.b, s.a, t2.b);
         if (ol.inside && ol.d <= tol.merge) { s.b = t2.b; segs.splice(j, 1); again = true; break; }
       }
     }
-    return segs.length >= 2 ? { segs: segs } : null;
+    return segs.length >= 2 ? done({ segs: segs }) : null;
   }
   // the extents of loops given as dxfLoopCurves results (arcs bulge past their ends where they cross an axis)
   function curvesBox(list) {
@@ -548,13 +584,33 @@
     var f = opts && opts.arcFit != null ? +opts.arcFit || 0 : (units === 'in' ? 0.001 : 0.025);
     return f > 0 ? Object.assign({}, DXF_TOL, { fit: f }) : DXF_TOL;
   }
+  // rfRH: flatCurves(flat, units, opts) -> { cvs (dxfLoopCurves of every loop, the flat's real corners kept), box, shift }:
+  // what exportDXFFlat writes, for it and for flatDXFCorners
+  function flatLoopTol(flat, units, opts) {
+    var ftol = dxfFitTol(units, (!opts || opts.arcFit == null) && !flat.fitCurves ? { arcFit: false } : opts);
+    var corner = cornerLookup(flat.corners);
+    return corner ? Object.assign({}, ftol, { corner: corner }) : ftol;
+  }
+  function flatCurves(flat, units, opts) {
+    var ftol = flatLoopTol(flat, units, opts);
+    var cvs = flat.loops.map(function (l) { return dxfLoopCurves(l, ftol); });
+    var box = curvesBox(cvs), shift = opts.origin === false || !isFinite(box.min[0]) ? [0, 0] : [-box.min[0], -box.min[1]];
+    return { cvs: cvs, box: box, shift: shift };
+  }
+  // flatDXFCorners(flat, units, opts?) -> [[x, y]]: the flat's real corners (flat.corners) in the coordinates of the DXF
+  // that exportDXFFlat(flat, units, opts) writes, each where the writer keeps it. For a check of the file: every one
+  // must be the meeting point of two straight cut segments there (headless/dxf-check.js opts.corners).
+  function flatDXFCorners(flat, units, opts) {
+    opts = opts || {};
+    var fc = flatCurves(flat, units === 'in' ? 'in' : 'mm', opts), out = [];
+    fc.cvs.forEach(function (cv) { if (cv && cv.hard) cv.hard.forEach(function (q) { out.push([q[0] + fc.shift[0], q[1] + fc.shift[1]]); }); });
+    return out;
+  }
   function exportDXFFlat(flat, units, opts) {
     opts = opts || {};
     units = units === 'in' ? 'in' : 'mm';
     var d = new DXF(units, Object.assign({}, opts, { textExtents: false })), style = opts.style === 'entities' ? 'entities' : 'polyline';
-    var ftol = dxfFitTol(units, opts.arcFit == null && !flat.fitCurves ? { arcFit: false } : opts);
-    var cvs = flat.loops.map(function (l) { return dxfLoopCurves(l, ftol); });
-    var box = curvesBox(cvs), shift = opts.origin === false || !isFinite(box.min[0]) ? [0, 0] : [-box.min[0], -box.min[1]];
+    var fc = flatCurves(flat, units, opts), cvs = fc.cvs, box = fc.box, shift = fc.shift;
     var rel = opts.reliefLayer ? flatReliefPolys(flat) : [];
     if (rel.length) d.layer('RELIEF', 2);
     cvs.forEach(function (cv, i) {
@@ -1207,12 +1263,14 @@
     var d = new DXF(units, opts), style = opts.style === 'entities' ? 'entities' : 'polyline';
     var areas = o.loops.map(function (l) { return Math.abs(signedArea(l)); });
     var outerIdx = areas.indexOf(Math.max.apply(null, areas));
-    var cvs = o.loops.map(function (l) { return dxfLoopCurves(l); });
+    // rfRH: the face's real corners (two true plane walls meet): a many-sided polygon hole stays its sides
+    var fcn = K.faceCorners ? cornerLookup(K.faceCorners(mesh, faceIndex, o)) : null, ftol = fcn ? Object.assign({}, DXF_TOL, { corner: fcn }) : undefined;
+    var cvs = o.loops.map(function (l) { return dxfLoopCurves(l, ftol); });
     var box = curvesBox(cvs), shift = opts.origin === true && isFinite(box.min[0]) ? [-box.min[0], -box.min[1]] : [0, 0];
     cvs.forEach(function (cv, i) { if (cv) emitLoop(d, i === outerIdx ? 'OUTLINE' : 'HOLES', cv, style, shift); });
     return d.toString();
   }
-  K.dxfLoopCurves = dxfLoopCurves; K.DXF_TOL = DXF_TOL; K.dxfFitTol = dxfFitTol;
+  K.dxfLoopCurves = dxfLoopCurves; K.DXF_TOL = DXF_TOL; K.dxfFitTol = dxfFitTol; K.cornerLookup = cornerLookup; K.flatLoopTol = flatLoopTol; K.flatDXFCorners = flatDXFCorners;
 
   // ------------------------------------------------------------------ script builder (the API scripts talk to)
   function Builder(model) {

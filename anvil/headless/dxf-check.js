@@ -351,6 +351,36 @@
   //   faceted arcs on the cut layers (three or more equal LINEs end to end turning by one angle under 30°: an arc
   //   written as chords) unless opts.facets. Plus every error of check(text, opts).
   var R2000_ONLY = { LWPOLYLINE: 1, SPLINE: 1, ELLIPSE: 1, MTEXT: 1, HATCH: 1, LEADER: 1, MLINE: 1, RAY: 1, XLINE: 1, REGION: 1, '3DSOLID': 1, BODY: 1, TOLERANCE: 1, IMAGE: 1, WIPEOUT: 1 };
+  // opts.corners contains source-model corners in exported DXF coordinates.
+  // Only two distinct straight cuts meeting at that point can prove a join.
+  // Use an absolute tolerance even when the stock is very large.
+  function cornerLookup(points, lines, errors) {
+    if (!Array.isArray(points) || !points.length) return function () { return false; };
+    var eps = 1e-6, cells = new Map(), joins = new Map(), missing = 0;
+    function index(q, line) {
+      var key = Math.floor(q[0] / eps) + ',' + Math.floor(q[1] / eps);
+      if (!cells.has(key)) cells.set(key, []);
+      cells.get(key).push({ q: q, line: line });
+    }
+    lines.forEach(function (line) { index(line.a, line); index(line.b, line); });
+    points.forEach(function (p) {
+      if (!Array.isArray(p) || p.length !== 2 || !p.every(Number.isFinite)) { missing++; return; }
+      var x = Math.floor(p[0] / eps), y = Math.floor(p[1] / eps), hits = [];
+      for (var i = -1; i <= 1; i++) for (var j = -1; j <= 1; j++) {
+        var bucket = cells.get((x + i) + ',' + (y + j));
+        if (bucket) bucket.forEach(function (end) {
+          if (Math.hypot(p[0] - end.q[0], p[1] - end.q[1]) <= eps) hits.push(end);
+        });
+      }
+      if (hits.length !== 2 || hits[0].line === hits[1].line || hits[0].line.layer !== hits[1].line.layer) {
+        missing++; return;
+      }
+      joins.set(hits[0].q, hits[1].q);
+      joins.set(hits[1].q, hits[0].q);
+    });
+    if (errors && missing) errors.push(missing + ' source corner(s) missing or ambiguous. Each needs exactly two straight DXF cut ends on the same layer');
+    return function (a, b) { return joins.get(a.b) === b.a; };
+  }
   function audit(text, opts) {
     opts = opts || {};
     var c0 = check(text, opts), errors = c0.errors.slice(), warnings = [], P = pairs(text), i;
@@ -471,7 +501,7 @@
     var onEnd = bendEnds.filter(function (q) { return cutEnds.some(function (p) { return Math.hypot(p[0] - q[0], p[1] - q[1]) <= tol; }); }).length;
     if (onEnd) warnings.push(onEnd + ' bend-line end' + (onEnd === 1 ? '' : 's') + ' on a cut-layer contour vertex');
     if (!opts.facets) {
-      var byStart = {}, faceted = 0;
+      var byStart = {}, faceted = 0, confirmed = cornerLookup(opts.corners, cutLines, opts.requireCorners && errors);
       var key = function (q) { return Math.round(q[0] / tol) + ',' + Math.round(q[1] / tol); };
       var turn = function (p, q) { var t = Math.atan2(q.b[1] - q.a[1], q.b[0] - q.a[0]) - Math.atan2(p.b[1] - p.a[1], p.b[0] - p.a[0]); while (t > Math.PI) t -= 2 * Math.PI; while (t < -Math.PI) t += 2 * Math.PI; return t; };
       var len = function (p) { return Math.hypot(p.b[0] - p.a[0], p.b[1] - p.a[1]); };
@@ -480,7 +510,9 @@
         var n1 = byStart[key(e.b)], n2 = n1 && byStart[key(n1.b)];
         if (!n1 || !n2) return;
         var L0 = len(e), t1 = turn(e, n1), t2 = turn(n1, n2);
-        if (Math.abs(L0 - len(n1)) < 1e-6 * L0 && Math.abs(L0 - len(n2)) < 1e-6 * L0 && Math.abs(t1) > 1e-6 && Math.abs(t1) < Math.PI / 6 && Math.abs(t1 - t2) < 1e-6) faceted++;
+        if (Math.abs(L0 - len(n1)) < 1e-6 * L0 && Math.abs(L0 - len(n2)) < 1e-6 * L0 &&
+            Math.abs(t1) > 1e-6 && Math.abs(t1) < Math.PI / 6 && Math.abs(t1 - t2) < 1e-6 &&
+            !(confirmed(e, n1) && confirmed(n1, n2))) faceted++;
       });
       if (faceted) errors.push(faceted + ' run' + (faceted === 1 ? '' : 's') + ' of equal LINEs on a cut layer turning by one angle: an arc written as chords');
     }

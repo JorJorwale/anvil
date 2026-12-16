@@ -139,8 +139,8 @@ var CSG = (function () {
           }
           // fragments remember the polygon they came from (`_src`, see restoreWhole)
           // fragments also inherit the analytic surface record (`surf`) of the face they were cut from
-          if (f.length >= 3) { var pf = Polygon.tryCreate(f, polygon.shared); if (pf) { pf._src = polygon._src; pf.surf = polygon.surf; if (polygon.face != null) pf.face = polygon.face; if (polygon.part != null) pf.part = polygon.part; front.push(pf); } }
-          if (b.length >= 3) { var pb = Polygon.tryCreate(b, polygon.shared); if (pb) { pb._src = polygon._src; pb.surf = polygon.surf; if (polygon.face != null) pb.face = polygon.face; if (polygon.part != null) pb.part = polygon.part; back.push(pb); } }
+          if (f.length >= 3) { var pf = Polygon.tryCreate(f, polygon.shared); if (pf) { pf._src = polygon._src; pf.surf = polygon.surf; if (polygon.face != null) pf.face = polygon.face; if (polygon.part != null) pf.part = polygon.part; if (polygon.planar) pf.planar = true; front.push(pf); } }
+          if (b.length >= 3) { var pb = Polygon.tryCreate(b, polygon.shared); if (pb) { pb._src = polygon._src; pb.surf = polygon.surf; if (polygon.face != null) pb.face = polygon.face; if (polygon.part != null) pb.part = polygon.part; if (polygon.planar) pb.planar = true; back.push(pb); } }
           break;
       }
     }
@@ -150,6 +150,10 @@ var CSG = (function () {
   // "true curves"); null for planar faces. Splits, clones, transforms and pack / unpack carry it.
   // `face` (optional): the B-rep face a polygon belongs to when the solid came from OpenCascade (ui-occt.js); splits,
   // clones and transforms carry it, and meshing never merges polygons of different faces.
+  // `planar` (optional, rfRH: true): the polygon is all or part of a TRUE PLANE face of the model: a wall extruded from
+  // a sketch line, a PLANE face read from a STEP file. Never set on a chord of a curve, and not set where nobody knows
+  // (most builders): unset means unknown, not curved. Splits, clones, transforms and pack / unpack carry it; the flat
+  // pattern reads it to tell a polygon's real corners from an arc's chords (kernel-sheetmetal.js flatTruePlanes).
   // `part` (optional, r10/asmfaces10): the part a polygon belongs to inside an assembly body (assembly.js tags each
   // placed component); splits, clones, transforms and pack / unpack carry it, and meshing never merges across parts.
   function Polygon(vertices, shared, plane) {
@@ -170,7 +174,7 @@ var CSG = (function () {
       p.surf = this.surf;
       if (this._bs) p._bs = this._bs;
       if (this.face != null) p.face = this.face;
-      if (this.part != null) p.part = this.part;
+      if (this.part != null) p.part = this.part; if (this.planar) p.planar = true;
       return p;
     },
     flip: function () {
@@ -612,7 +616,7 @@ var CSG = (function () {
       var p = polys[i], pp = new Polygon(ids1.map(function (q) { return new Vertex(pos[q].clone()); }), p.shared, p.plane.clone());
       pp.surf = p.surf;
       if (p.face != null) pp.face = p.face;
-      if (p.part != null) pp.part = p.part;
+      if (p.part != null) pp.part = p.part; if (p.planar) pp.planar = true;
       healStats.moved++;
       if (sel) out[sel[i]] = pp; else out.push(pp);
     }
@@ -743,7 +747,7 @@ var CSG = (function () {
       var src = polys[open[4 * i]], np = new Polygon(vs, src.shared, pl);
       np.surf = src.surf;
       if (src.face != null) np.face = src.face;
-      if (src.part != null) np.part = src.part;
+      if (src.part != null) np.part = src.part; if (src.planar) np.planar = true;
       for (k = 0; k < loop.length; k++) used[loop[k]] = 1;
       out.push(np);
     }
@@ -1178,7 +1182,7 @@ var CSG = (function () {
       parts.forEach(function (t) {
         var pp = new Polygon(t.map(function (x) { return new Vertex(x.clone()); }), S.shared, S.plane.clone());
         if (S.face != null) pp.face = S.face;
-        if (S.part != null) pp.part = S.part;
+        if (S.part != null) pp.part = S.part; if (S.planar) pp.planar = true;
         fresh.push(pp);
       });
       RECAP.done++;
@@ -1302,7 +1306,7 @@ var CSG = (function () {
           var pp = new Polygon(ps.map(function (x) { return new Vertex(x.clone()); }), N.shared, N.plane.clone());
           pp.surf = N.surf;
           if (N.face != null) pp.face = N.face;
-          if (N.part != null) pp.part = N.part;
+          if (N.part != null) pp.part = N.part; if (N.planar) pp.planar = true;
           return pp;
         });
       }
@@ -1399,7 +1403,7 @@ var CSG = (function () {
       var pp = new Polygon(nv, p.shared, p.plane.clone());
       pp.surf = p.surf;
       if (p.face != null) pp.face = p.face;
-      if (p.part != null) pp.part = p.part;
+      if (p.part != null) pp.part = p.part; if (p.planar) pp.planar = true;
       out.push(pp);
     }
     FAT.snapped += changed;
@@ -1771,7 +1775,7 @@ var CSG = (function () {
       var pp = new Polygon(cv, p.shared, pl2);
       pp.surf = p.surf;
       if (p.face != null) pp.face = p.face;
-      if (p.part != null) pp.part = p.part;
+      if (p.part != null) pp.part = p.part; if (p.planar) pp.planar = true;
       out.push(pp);
     }
     BAND.polys += changed;
@@ -1892,7 +1896,7 @@ var CSG = (function () {
         var vs = p.vertices.map(function (v) { return new Vertex(fn(v.pos)); });
         if (flip) vs.reverse();
         var np = Polygon.tryCreate(vs, p.shared);
-        if (np) { if (p.surf) np.surf = mapSurf(p.surf, fn, flip, memo); if (p.face != null) np.face = p.face; if (p.part != null) np.part = p.part; out.push(np); }
+        if (np) { if (p.surf) np.surf = mapSurf(p.surf, fn, flip, memo); if (p.face != null) np.face = p.face; if (p.part != null) np.part = p.part; if (p.planar) np.planar = true; out.push(np); }
       }
       for (var m = 0; m < memo.length; m++) delete memo[m]._m;
       return CSG.fromPolygons(out);
@@ -1921,7 +1925,7 @@ var CSG = (function () {
           if (tri.plane.normal.dot(n) <= 0) { ok = false; break; }
           tri.surf = p.surf;
           if (p.face != null) tri.face = p.face;
-          if (p.part != null) tri.part = p.part;
+          if (p.part != null) tri.part = p.part; if (p.planar) tri.planar = true;
           tris.push(tri);
         }
         if (!ok || !tris.length) { if (out) out.push(p); continue; }
@@ -2020,7 +2024,7 @@ var CSG = (function () {
     var polys = this.polygons, P = polys.length, V = 0, i, j;
     for (i = 0; i < P; i++) V += polys[i].vertices.length;
     var verts = new Float64Array(3 * V), counts = new Int32Array(P), planes = new Float64Array(4 * P);
-    var shared = null, k = 0, surfs = null, surfIdx = null, faces = null, parts = null;
+    var shared = null, k = 0, surfs = null, surfIdx = null, faces = null, parts = null, planar = null;
     for (i = 0; i < P; i++) {
       var p = polys[i], vs = p.vertices;
       if (p.surf) {
@@ -2030,6 +2034,7 @@ var CSG = (function () {
       }
       if (p.face != null) { if (!faces) { faces = new Int32Array(P); for (j = 0; j < P; j++) faces[j] = -1; } faces[i] = p.face; }
       if (p.part != null) { if (!parts) { parts = new Int32Array(P); for (j = 0; j < P; j++) parts[j] = -1; } parts[i] = p.part; }
+      if (p.planar) { if (!planar) planar = new Uint8Array(P); planar[i] = 1; }
       counts[i] = vs.length;
       for (j = 0; j < vs.length; j++) {
         var q = vs[j].pos;
@@ -2045,6 +2050,7 @@ var CSG = (function () {
     if (surfs) { for (i = 0; i < surfs.length; i++) delete surfs[i]._pk; out.surfs = surfs; out.surfIdx = surfIdx; }
     if (faces) out.faces = faces;   // B-rep face tags of an OpenCascade solid (r3/engine3: occt-worker.js packs its bodies)
     if (parts) out.parts = parts;   // assembly part tags (r10/asmfaces10)
+    if (planar) out.planar = planar;   // true plane marks (rfRH)
     return out;
   };
   // rfLD: CSG.unionApart(list) -> the union of solids whose bounding boxes are pairwise apart (by the union's own
@@ -2093,6 +2099,7 @@ var CSG = (function () {
       if (obj.surfIdx && obj.surfIdx[i] >= 0) np.surf = obj.surfs[obj.surfIdx[i]];
       if (obj.faces && obj.faces[i] >= 0) np.face = obj.faces[i];
       if (obj.parts && obj.parts[i] >= 0) np.part = obj.parts[i];
+      if (obj.planar && obj.planar[i]) np.planar = true;
       polys.push(np);
     }
     return CSG.fromPolygons(polys);
@@ -2104,6 +2111,7 @@ var CSG = (function () {
     if (packed.surfIdx) out.push(packed.surfIdx.buffer);
     if (packed.faces) out.push(packed.faces.buffer);
     if (packed.parts) out.push(packed.parts.buffer);
+    if (packed.planar) out.push(packed.planar.buffer);
     return out;
   };
 

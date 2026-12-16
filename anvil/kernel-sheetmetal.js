@@ -2282,6 +2282,8 @@
       if (!o) return;
       var cl = faceLoopsClassified(o);
       if (!cl.outers.length) return;
+      // rfRH: the tool's straight walls stay true planes in the prisms made from its footprint on this face
+      markLoopLines(cl.outers.concat(cl.holes), faceCorners(c.mesh, c.i, o));
       var f = c.mesh.faces[c.i];
       outl.push({ n: f.normal, w: f.w, o: o, cl: cl, pts: o.loops.reduce(function (s, l) { return s.concat(l.map(function (q) { return to3D(o.plane, q[0], q[1]); })); }, []) });
     });
@@ -2834,6 +2836,119 @@
     dx /= l; dy /= l;
     return pts.map(function (p) { var x = p[0] - bend.a[0], y = p[1] - bend.a[1]; return [x * dx + y * dy, y * dx - x * dy]; });
   }
+  // ---- rfRH: the real corners of a flat. A flat loop is a list of points, and a regular polygon of 15 or more sides
+  // looks to the DXF writer exactly like a circle's chords (kernel-script.js dxfLoopCurves step 3): a 16-sided hole
+  // left as a CIRCLE, 15 equal edges as one ARC. The model knows better: a vertex of a laid face's outline is a real
+  // corner when two TRUE PLANE walls meet there. A polygon is part of a true plane when
+  //   - it carries OpenCascade's B-rep face id (polygon.face), no surface record, and that B-rep face is one plane
+  //     (it is one face of the part's own mesh: the facets of a free-form face are many), or
+  //   - it carries polygon.planar (Anvil's own kernel: a wall extruded from a sketch line, a PLANE read from STEP).
+  // Everything else is unknown (a chord of an arc Anvil drew with chords on purpose, a facet of an imported mesh) and
+  // is treated as before. flatTruePlanes(mesh) -> function (polygon) -> bool, or null when the mesh has none.
+  function flatTruePlanes(mesh) {
+    var F = mesh.faces, cnt = null, marked = false, i, ps;
+    for (i = 0; i < F.length; i++) {
+      ps = F[i].polys;
+      if (!ps || !ps.length) continue;
+      if (ps[0].face != null) { if (!ps[0].surf) (cnt || (cnt = new Map())).set(ps[0].face, (cnt.get(ps[0].face) || 0) + 1); }
+      else if (!marked) for (var j = 0; j < ps.length; j++) if (ps[j].planar === true) { marked = true; break; }
+    }
+    if (!cnt && !marked) return null;
+    return function (p) { return p.face != null ? !p.surf && cnt !== null && cnt.get(p.face) === 1 : p.planar === true; };
+  }
+  // flatCornerPoints(mesh, isPlane, C) -> the flat points C.q[i] of the candidates (C.P[i]: an outline vertex of a
+  // laid face in 3D, C.n[i]: that face's normal) at which two true plane walls of different directions meet (walls:
+  // not the laid face's own plane). The candidates sit in cells of 4e-4 (each in every cell its 1e-4 box reaches, the
+  // weld of faceOutline), so a wall vertex looks in one cell.
+  function flatCornerPoints(mesh, isPlane, C) {
+    var n = C.P.length, W = 1e-4, H = 4e-4, grid = new Map(), i, out = [];
+    if (!n) return out;
+    function hk(ix, iy, iz) { return Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791); }
+    // When the true plane polygons are few (Anvil's kernel marks only the straight walls: 4 on a perforated panel of
+    // 1 200 round holes, with 38 000 candidates) only the candidates in a cell one of their vertices reaches go on.
+    var near = new Set(), nv = 0, FF = mesh.faces;
+    for (var f0 = 0; f0 < FF.length && nv <= n; f0++) {
+      var ps0 = FF[f0].polys;
+      if (ps0) for (var p0 = 0; p0 < ps0.length && nv <= n; p0++) if (isPlane(ps0[p0])) {
+        var vs0 = ps0[p0].vertices;
+        for (var v0 = 0; v0 < vs0.length; v0++) {
+          var w0 = vs0[v0].pos; nv++;
+          for (var X0 = Math.floor((w0.x - W) / H); X0 <= Math.floor((w0.x + W) / H); X0++) for (var Y0 = Math.floor((w0.y - W) / H); Y0 <= Math.floor((w0.y + W) / H); Y0++) for (var Z0 = Math.floor((w0.z - W) / H); Z0 <= Math.floor((w0.z + W) / H); Z0++) near.add(hk(X0, Y0, Z0));
+        }
+      }
+    }
+    if (nv <= n) {
+      var C2 = { P: [], q: [], n: [] };
+      for (i = 0; i < n; i++) { var Pc = C.P[i]; if (near.has(hk(Math.floor(Pc[0] / H), Math.floor(Pc[1] / H), Math.floor(Pc[2] / H)))) { C2.P.push(Pc); C2.q.push(C.q[i]); C2.n.push(C.n[i]); } }
+      C = C2; n = C.P.length;
+      if (!n) return out;
+    }
+    // (a cell's candidates as a chain: grid holds the last entry of the cell, eC its candidate, eN the entry before)
+    var eC = [], eN = [];
+    for (i = 0; i < n; i++) {
+      var P = C.P[i], x0 = Math.floor((P[0] - W) / H), x1 = Math.floor((P[0] + W) / H), y0 = Math.floor((P[1] - W) / H), y1 = Math.floor((P[1] + W) / H), z0 = Math.floor((P[2] - W) / H), z1 = Math.floor((P[2] + W) / H);
+      for (var X = x0; X <= x1; X++) for (var Y = y0; Y <= y1; Y++) for (var Z = z0; Z <= z1; Z++) {
+        var k = hk(X, Y, Z), l = grid.get(k);
+        eN.push(l === undefined ? -1 : l); eC.push(i); grid.set(k, eC.length - 1);
+      }
+    }
+    var w1 = new Array(n), hard = new Uint8Array(n), F = mesh.faces;
+    for (var fi = 0; fi < F.length; fi++) {
+      var ps = F[fi].polys;
+      if (!ps) continue;
+      for (var pi = 0; pi < ps.length; pi++) {
+        var pg = ps[pi];
+        if (!isPlane(pg)) continue;
+        var nw = pg.plane.normal, vs = pg.vertices;
+        for (var vi = 0; vi < vs.length; vi++) {
+          var v = vs[vi].pos, q = grid.get(hk(Math.floor(v.x / H), Math.floor(v.y / H), Math.floor(v.z / H)));
+          if (q === undefined) continue;
+          for (; q >= 0; q = eN[q]) {
+            var c = eC[q];
+            if (hard[c]) continue;
+            var Q = C.P[c];
+            if (Math.abs(Q[0] - v.x) > W || Math.abs(Q[1] - v.y) > W || Math.abs(Q[2] - v.z) > W) continue;
+            var nf = C.n[c];
+            if (Math.abs(nw.x * nf[0] + nw.y * nf[1] + nw.z * nf[2]) > 0.999) continue;   // the laid face's own plane
+            var a = w1[c];
+            if (!a) { w1[c] = nw; continue; }
+            if (1 - Math.abs(a.x * nw.x + a.y * nw.y + a.z * nw.z) > 1e-12) hard[c] = 1;
+          }
+        }
+      }
+    }
+    for (i = 0; i < n; i++) if (hard[i]) out.push(C.q[i]);
+    return out;
+  }
+  // flatKeepCorners(flat): flat.corners cut down to the vertices of the flat's loops (their own coordinates), after
+  // everything that rewrites the loops (the merge, Corner-Trim): a corner the merge swallowed is not one
+  function flatKeepCorners(flat, tol) {
+    var is = flat.corners && flat.corners.length && K.cornerLookup ? K.cornerLookup(flat.corners, tol) : null, out = [];
+    if (is) flat.loops.forEach(function (l) { l.forEach(function (p) { if (is(p)) out.push([p[0], p[1]]); }); });
+    flat.corners = out;
+  }
+  // markLoopLines(loops, corners): loop.ln on each point loop (what prism reads, kernel-curves.js markLines): a
+  // segment between two real corners lies on a true plane wall. For solids rebuilt from an outline: the flat body,
+  // a Normal Cut's prisms.
+  function markLoopLines(loops, corners) {
+    var isC = corners && corners.length && K.cornerLookup ? K.cornerLookup(corners) : null;
+    if (isC) loops.forEach(function (l) {
+      var h = l.map(isC), ln = h.map(function (x, i) { return x && h[(i + 1) % l.length]; });
+      if (ln.some(Boolean)) Object.defineProperty(l, 'ln', { value: ln, enumerable: false, writable: true, configurable: true });
+    });
+  }
+  // faceCorners(mesh, faceIndex, outline?) -> [[u, v]]: the real corners of a planar face's outline (faceOutline's
+  // loops, in the face's frame), for exportDXFFace
+  function faceCorners(mesh, faceIndex, o) {
+    o = o || faceOutline(mesh, faceIndex);
+    var isPlane = o ? flatTruePlanes(mesh) : null, C = { P: [], q: [], n: [] };
+    if (!isPlane) return [];
+    o.loops.forEach(function (l) { l.forEach(function (p) { if (p.p3) { C.P.push(p.p3); C.q.push([p[0], p[1]]); C.n.push(o.face.normal); } }); });
+    return flatCornerPoints(mesh, isPlane, C);
+  }
+  K.faceCorners = faceCorners;
+  // ---- end rfRH corners
+
   // lane RB: the flat of a part made from an imported solid (an 'import' feature: a customer's STEP) says so,
   // `fitCurves: true`, and exportDXFFlat then fits its free-form edges with lines and arcs (arcFit) by default; a part
   // drawn in Anvil keeps its DXF as before unless the caller asks for arcFit
@@ -2953,6 +3068,8 @@
     // the rigid map each unfolded face went into the flat with; two maps agree when they take three points spanning the
     // face's plane (P, P + s·d, P + s·t) to the same places
     var faceMaps = {}, faceRecs = [];
+    // rfRH: the true plane test of this part's mesh (null: nothing is known, no corner is looked for) and the candidates
+    var truePlane = flatTruePlanes(meshIn), cornerC = { P: [], q: [], n: [] };
     // lane DP: every bend strip with the maps of the faces on its two sides, for etch marks that cross a bend (flatEtch)
     var etchStrips = [];
     function sameMap(m1, m2, P, d, t, s) {
@@ -3173,6 +3290,8 @@
       var o = comp;
       var loops2 = comp.loops.map(function (l) { return l.map(function (p) { return map(to3D(o.plane, p[0], p[1])); }); });
       regions.push(loops2);
+      // rfRH: every outline vertex of the laid piece is a candidate for a real corner (flatCornerPoints)
+      if (truePlane) comp.loops.forEach(function (l, li) { l.forEach(function (p, pi) { if (p.p3) { cornerC.P.push(p.p3); cornerC.q.push(loops2[li][pi]); cornerC.n.push(face.normal); } }); });
       // (BW) a hole is a hole of the blank only where it goes through: the face on the other side of the sheet fills
       // what it still has there, so a countersink, counterbore or pocket cut from this side leaves the laser the
       // through hole (the far side's), not the cone, and a blind pocket leaves nothing, whichever side the flat is
@@ -3226,6 +3345,8 @@
         var farOf = function (oc) {
           if (farHoles[oc]) return farHoles[oc];
           var oc2 = faceComponents(opp)[oc], hs = oc2.loops.slice(1).map(function (hh) { return hh.map(function (p) { return to2D(o.plane, to3D(oc2.plane, p[0], p[1])); }); });
+          // rfRH: the far side's holes can become this piece's (a countersink from this side): their corners too
+          if (truePlane) oc2.loops.slice(1).forEach(function (hh, hk2) { hh.forEach(function (p, pi) { if (p.p3) { cornerC.P.push(p.p3); cornerC.q.push(map(to3D(o.plane, hs[hk2][pi][0], hs[hk2][pi][1]))); cornerC.n.push(face.normal); } }); });
           var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
           hs.forEach(function (l) { l.forEach(function (p) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }); });
           return (farHoles[oc] = { hs: hs, qq: [], grid: hs.length > 8 ? flatPolyGrid(hs, [x0, y0, x1, y1]) : null });
@@ -3543,8 +3664,36 @@
     loops = loops.map(function (l) { return cleanFlatLoop(l, hyg); }).filter(Boolean);
     if (footMaps.length) loops = loops.map(function (l) { return flatFootLoop(l, footMaps); });   // lane NM
     // r16/flatcircle: a round hole is a circle in the flat, whichever kernel's points it was joined from
-    loops = loops.map(function (l) { var C = enclosingCircle(l); return C ? snapFlatCircle(l, flatCircleTol(model.units, C.r)) : l; });
+    // rfRH: the real corners among the loops' vertices (a laid vertex and the merged loop's lie within the merge's
+    // weld); a loop that has one is a polygon, never redrawn as a circle
+    var cornerPts = truePlane && cornerC.P.length ? flatCornerPoints(meshIn, truePlane, cornerC) : [];
+    var isCorner = cornerPts.length && K.cornerLookup ? K.cornerLookup(cornerPts, FLAT_WELD) : null;
+    loops = loops.map(function (l) {
+      if (isCorner && l.some(isCorner)) return l;
+      var C = enclosingCircle(l); return C ? snapFlatCircle(l, flatCircleTol(model.units, C.r)) : l;
+    });
     if (!trace) bends.forEach(function (bd) { trimBendToMetal(bd, loops); });   // lane smflange (rfQB)
+    // rfRH: a mesh file (STL / OBJ / 3MF) has facets only: nothing says which walls are flat, so a round hole and a
+    // many-sided polygon both reach the DXF as a fitted circle or arc (a hole of 16 unequal sides came out as a circle
+    // of equal chords). Said, not guessed. The same for a STEP / IGES import kept from before the reader recorded the
+    // file's PLANE faces (one of its solids has no `planes`) when OpenCascade's face ids are not at hand either. The
+    // outlines are counted as the DXF writes them, with the corners that ARE known: a later cut with straight walls
+    // gives the part some true planes, and the old import's polygon hole is still a fitted circle beside it.
+    var imps = (model.features || []).filter(function (g) { return g.type === 'import' && !g.suppressed; });
+    var meshImp = imps.some(function (g) { return /^(stl|obj|3mf)$/i.test(g.format || ''); });
+    var faceIds = meshIn.faces.some(function (fc) { return fc.polys && fc.polys.length && fc.polys[0].face != null; });
+    var oldImp = !meshImp && !faceIds && imps.some(function (g) { return (g.solids || []).some(function (so) { return so && !so.planes; }); });
+    if (!trace && K.dxfLoopCurves && (meshImp || oldImp)) {
+      var fitted = 0, tolM = flatCornerTol({ corners: cornerPts });
+      loops.forEach(function (l) {
+        if (l.length < 8) return;
+        var cvM = null; try { cvM = K.dxfLoopCurves(l, tolM); } catch (eM) { cvM = null; }
+        if (cvM && (cvM.circle || (cvM.segs && cvM.segs.some(function (sg) { return sg.t === 'arc'; })))) fitted++;
+      });
+      var fitSay = fitted + ' outline' + (fitted > 1 ? 's are' : ' is') + ' written with circles or arcs fitted to the facets, and a hole with many flat sides cannot be told from a round one.';
+      if (fitted && meshImp) warn('Flat pattern: this part comes from a mesh file (STL / OBJ / 3MF), which holds facets only: ' + fitSay + ' Check the holes against the print, or open the part from a STEP file.');
+      else if (fitted) warn('Flat pattern: this imported part was read before Anvil kept the file\'s flat faces: ' + fitSay + ' Open the STEP file again to read them.');
+    }
     var min =[Infinity, Infinity], max = [-Infinity, -Infinity];
     loops.forEach(function (l) { l.forEach(function (p) { min[0] = Math.min(min[0], p[0]); min[1] = Math.min(min[1], p[1]); max[0] = Math.max(max[0], p[0]); max[1] = Math.max(max[1], p[1]); }); });
     Object.keys(kUsed).forEach(function (k) {
@@ -3556,7 +3705,8 @@
     crossBreakFlat(model, build, faceRecs, T, warn, etch.items);   // lane cross-break: its marks ride with the etch items
     formItems.forEach(function (it) { etch.items.push(it); });   // lane forming
     var res = { loops: loops, bends: bends, plane: plane, sheet: outSheet, bbox: { min: min, max: max }, size: [max[0] - min[0], max[1] - min[1]], note: sheetNote(outSheet), warnings: warnings,
-      etch: etch.items, etchLayer: etch.layer };
+      etch: etch.items, etchLayer: etch.layer, corners: cornerPts };
+    flatKeepCorners(res, FLAT_WELD);   // rfRH: as the loops' own vertices
     if (!fopt.mergeFaces) {   // lane flatopts: the bend regions kept as faces (see FLAT_OPTION_DEFAULTS)
       res.bendRegions = bendRegions;
       res.regionLines = [];
@@ -3566,6 +3716,7 @@
     // open (its frame wins) nor for the trace Unfold / Fold read (their maps are in the plain frame)
     if (!trace && !openUnfold && (model.flatFixed || model.flatGrain)) flatOrient(res, model, base, faceRecs, T, warn);
     if (!trace && !openUnfold) cornerTrimFlat(res, model);   // lane smrelief: Corner-Trim, in the flat only, last
+    if (res.corners.length) flatKeepCorners(res);   // rfRH: the corners Corner-Trim left
     return res;
   }
   // lane DK: SolidWorks' Flat-Pattern PropertyManager, Fixed face and Grain direction. flatOrient(flat, model, base,
@@ -3658,6 +3809,7 @@
     function P2(p) { return [cs * p[0] - sn * p[1] + tx, sn * p[0] + cs * p[1] + ty]; }
     var dA = Math.atan2(sn, cs) * 180 / Math.PI;
     flat.loops = flat.loops.map(function (l) { return l.map(P2); });
+    if (flat.corners) flat.corners = flat.corners.map(P2);   // rfRH
     flat.bends.forEach(function (bd) { bd.a = P2(bd.a); bd.b = P2(bd.b); });
     if (flat.regionLines) flat.regionLines.forEach(function (rl) { rl.a = P2(rl.a); rl.b = P2(rl.b); });   // lane flatopts
     if (flat.bendRegions) flat.bendRegions = flat.bendRegions.map(function (l) { return l.map(P2); });
@@ -3688,16 +3840,18 @@
   //    text lb for an inch part, g for mm), Description 'Sheet'
   // Lengths are in the part's units (text: 4 decimals in inches, 2 in mm). A part without a sheet gives { error }.
   var CUT_LIST_NAMES = ['Bounding Box Length', 'Bounding Box Width', 'Sheet Metal Thickness', 'Bend Radius', 'Bend Allowance', 'Bends', 'Cutting Length-Outer', 'Cutting Length-Inner', 'Cut Outs', 'Bounding Box Area', 'Bounding Box Area-Blank', 'Sheet Metal Gauge', 'Material', 'Mass', 'Description'];
-  function loopCutLength(l) {
-    var c = K.dxfLoopCurves ? K.dxfLoopCurves(l) : null, s = 0;
+  // (rfRH: tol carries the flat's real corners, so a polygon hole is its sides, not a circle)
+  function flatCornerTol(flat) { return flat && flat.corners && flat.corners.length && K.cornerLookup ? Object.assign({}, K.DXF_TOL, { corner: K.cornerLookup(flat.corners) }) : undefined; }
+  function loopCutLength(l, tol) {
+    var c = K.dxfLoopCurves ? K.dxfLoopCurves(l, tol) : null, s = 0;
     if (c && c.circle) return 2 * Math.PI * c.circle.r;
     if (c && c.segs) { c.segs.forEach(function (g) { s += g.t === 'arc' ? Math.abs(g.sweep) * g.r : Math.hypot(g.b[0] - g.a[0], g.b[1] - g.a[1]); }); return s; }
     l.forEach(function (p, i) { var q = l[(i + 1) % l.length]; s += Math.hypot(q[0] - p[0], q[1] - p[1]); });
     return s;
   }
   // the loop's area with its arcs and circles true (as the DXF has them), for Bounding Box Area-Blank
-  function loopCutArea(l) {
-    var c = K.dxfLoopCurves ? K.dxfLoopCurves(l) : null, s = 0;
+  function loopCutArea(l, tol) {
+    var c = K.dxfLoopCurves ? K.dxfLoopCurves(l, tol) : null, s = 0;
     if (c && c.circle) return Math.PI * c.circle.r * c.circle.r;
     if (c && c.segs) {
       c.segs.forEach(function (g) {
@@ -3718,8 +3872,8 @@
     var U = inch ? 'in' : 'mm';
     if (flat) {
       var w = Math.max(flat.size[0], flat.size[1]), h = Math.min(flat.size[0], flat.size[1]);
-      var outer = loopCutLength(flat.loops[0]), inner = 0, area = loopCutArea(flat.loops[0]);
-      flat.loops.slice(1).forEach(function (l) { inner += loopCutLength(l); area -= loopCutArea(l); });
+      var ctol = flatCornerTol(flat), outer = loopCutLength(flat.loops[0], ctol), inner = 0, area = loopCutArea(flat.loops[0], ctol);
+      flat.loops.slice(1).forEach(function (l) { inner += loopCutLength(l, ctol); area -= loopCutArea(l, ctol); });
       row('Bounding Box Length', w, len(w), U);
       row('Bounding Box Width', h, len(h), U);
     }
@@ -4602,8 +4756,20 @@
     var plane = flat.plane, h0 = base && (base.reverse || isInsertBends(base) || isOpenBase(base)) ? -T : 0;   // lane DQ: Insert Bends: the plane is on a face, the sheet behind it
     if (base && base.end === 'mid' && !isOpenBase(base)) h0 = -T / 2;
     var loops = flat.loops, outer = loops[0];
-    var body = prism(signedArea(outer) < 0 ? outer.slice().reverse() : outer, plane, h0, h0 + T);
-    var holes = loops.slice(1).map(function (l) { return prism(signedArea(l) < 0 ? l.slice().reverse() : l, plane, h0 - 1e-3 * T, h0 + T + 1e-3 * T); });
+    // rfRH: the flat body's walls between two real corners of the flat are true planes too (polygon.planar), so a face
+    // DXF taken from the flattened part keeps a polygon hole's sides as the flat DXF does
+    var isC = flat.corners && flat.corners.length && K.cornerLookup ? K.cornerLookup(flat.corners) : null;
+    function ccw(l) {
+      var o = signedArea(l) < 0 ? l.slice().reverse() : l;
+      if (!isC) return o;
+      var h = o.map(isC), ln = h.map(function (x, i) { return x && h[(i + 1) % o.length]; });
+      if (!ln.some(Boolean)) return o;
+      if (o === l) o = l.slice();
+      Object.defineProperty(o, 'ln', { value: ln, enumerable: false, writable: true, configurable: true });
+      return o;
+    }
+    var body = prism(ccw(outer), plane, h0, h0 + T);
+    var holes = loops.slice(1).map(function (l) { return prism(ccw(l), plane, h0 - 1e-3 * T, h0 + T + 1e-3 * T); });
     if (holes.length) body = body.subtract(unionAll(holes));
     return { body: body, flat: flat, plane: plane, h0: h0, h1: h0 + T };
   }

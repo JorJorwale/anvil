@@ -5,11 +5,15 @@
 //   ex-occt   anvil.js example --all --occt       (the same on OpenCascade under Node; needs vendor/occt)
 //   smoke     ui-smoke.js on tests/ui-smoke.html  (headless Chrome, --shards Chromes at once, 2 slots each)
 //   occt      ui-smoke.js on tests/occt-tests.html (headless Chrome, 2 slots; needs vendor/occt)
+//   flats     the STEP -> flat DXF tools' own tests under Node, one after another: step-corner-audit.js (the DXF
+//             audit's corner rule), step-test.js (the batch tool, rfSA; writes into the log folder) and, with
+//             vendor/occt, step-corner-test.js --polylines --slots --consumers (real corners and real circles from
+//             sketch and STEP on both kernels, rfSB). Counted as 3 (or 2) programs.
 // One slot pool, longest first: the Chromes and the two example runs start at once, kernel jobs fill every slot left
 // and take over the slots the others free. Prints one table and every FAIL row; exit 0 all green, 1 any failure, 2 when
 // something could not run. The server: --url (default http://localhost:8812); when nothing answers there and the port is
 // local, serve.ps1 is started on it for the run and stopped after. Options: --slots n, --shards n (default 2), --port n
-// (first Chrome debugging port, default 9312), --slowest [n], --skip kernel,examples,ex-occt,smoke,occt, --keep-logs.
+// (first Chrome debugging port, default 9312), --slowest [n], --skip kernel,examples,ex-occt,smoke,occt,flats, --keep-logs.
 // Every suite's full output goes to a log folder (printed). Test counts and per-suite seconds of the last green run are
 // kept in headless/verify-timings.json (what the scheduler expects; a missing file only costs ordering).
 'use strict';
@@ -106,6 +110,21 @@ async function main(argv) {
     run: async () => exampleResult(await runLogged('ex-occt', [path.join(HERE, 'anvil.js'), 'example', '--all', '--occt'], logDir)) });
   if (!skip.has('examples')) tasks.push({ name: 'examples', label: 'example --all', slots: 1, est: recS.examples || 30,
     run: async () => exampleResult(await runLogged('examples', [path.join(HERE, 'anvil.js'), 'example', '--all'], logDir)) });
+  if (!skip.has('flats')) tasks.push({ name: 'flats', label: 'STEP flat tools', slots: 1, est: recS.flats || 45,
+    run: async () => {
+      const t0f = Date.now(), out = path.join(logDir, 'flats-out'), fails = [];
+      fs.mkdirSync(out, { recursive: true });
+      const progs = [['step-corner-audit', [path.join(HERE, 'step-corner-audit.js')]], ['step-test', [path.join(HERE, 'step-test.js'), out]]];
+      if (occtHere) progs.push(['step-corner-test', [path.join(HERE, 'step-corner-test.js'), '--polylines', '--slots', '--consumers']]);
+      let passed = 0, log = '';
+      for (const [name, args] of progs) {
+        const r = await runLogged('flats-' + name, args, logDir);
+        log = r.log;
+        if (r.code === 0) passed++;
+        else fails.push(name + ' (exit ' + r.code + '): ' + (r.out + '\n' + r.err).trim().split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 400) + ' — see ' + r.log);
+      }
+      return { code: fails.length ? 1 : 0, ms: Date.now() - t0f, log, passed, total: progs.length, fails };
+    } });
   if (slots < Math.max.apply(null, tasks.map((t) => t.slots).concat([1]))) { process.stderr.write('--slots ' + slots + ' is fewer than one task needs (ui-smoke: 2 per Chrome).\n'); return 2; }
 
   // the kernel suite as single jobs in the same pool
@@ -184,7 +203,7 @@ async function main(argv) {
 
   // the table
   const wall = Date.now() - t0;
-  const order = [['kernel', 'kernel tests'], ['examples', 'example --all'], ['ex-occt', 'example --all --occt'], ['smoke', (tasks.find((t) => t.name === 'smoke') || {}).label || 'ui-smoke'], ['occt', 'occt-tests page']];
+  const order = [['kernel', 'kernel tests'], ['examples', 'example --all'], ['ex-occt', 'example --all --occt'], ['smoke', (tasks.find((t) => t.name === 'smoke') || {}).label || 'ui-smoke'], ['occt', 'occt-tests page'], ['flats', 'STEP flat tools']];
   const w = (s) => process.stdout.write(s + '\n');
   w('');
   w('suite                   result          time');

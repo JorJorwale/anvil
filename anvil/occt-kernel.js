@@ -4581,6 +4581,12 @@ var OcctKernel = (function () {
   }
   // lane importbend: { s: { t: 'cyl', o, d, r } } for a face on a cylinder (the adaptor applies the face's location),
   // else null
+  // rfRH: whether a face of an imported solid is a PLANE in the file. Its triangles are marked (the import result's
+  // solid.pln, one 0 / 1 per triangle; Exchange.finishImport keeps them as the feature's `planes`), so Anvil's own
+  // kernel, building the part from the triangles, still knows a hole's 16 flat walls from a round hole's facets
+  function importPlaneFace(oc, f, N) {
+    try { var ad = N(new oc.BRepAdaptor_Surface_2(f, true)), t = ad.GetType(); return SURF[t && t.value != null ? t.value : t] === 'plane'; } catch (e) { return false; }
+  }
   function importCylRecord(oc, f, N) {
     try {
       var ad = N(new oc.BRepAdaptor_Surface_2(f, true)), t = ad.GetType(), tv = t && t.value != null ? t.value : t;
@@ -4622,7 +4628,7 @@ var OcctKernel = (function () {
         var b = N(new oc.Bnd_Box_1()); oc.BRepBndLib.Add(sol, b, false);
         var lo = N(b.CornerMin()), hi = N(b.CornerMax()), diag = Math.hypot(hi.X() - lo.X(), hi.Y() - lo.Y(), hi.Z() - lo.Z());
         N(new oc.BRepMesh_IncrementalMesh_2(sol, Math.max(0.05, diag * 5e-4), false, 0.35, false));
-        var pos = [], tris = [], recs = [], anyRec = false;
+        var pos = [], tris = [], recs = [], anyRec = false, pln = [], anyPln = false;
         for (var x = N(new oc.TopExp_Explorer_2(sol, E.TopAbs_FACE, E.TopAbs_SHAPE)); x.More(); x.Next()) {
           var f = N(oc.TopoDS.Face_1(N(x.Current()))), loc = N(new oc.TopLoc_Location_1());
           var h = N(oc.BRep_Tool.Triangulation(f, loc, oc.Poly_MeshPurpose ? oc.Poly_MeshPurpose.Poly_MeshPurpose_NONE : 0));
@@ -4631,17 +4637,19 @@ var OcctKernel = (function () {
           var tri = h.get(), tr = N(loc.Transformation()), rev = f.Orientation_1() === oc.TopAbs_Orientation.TopAbs_REVERSED, base = pos.length / 3;
           // lane importbend: a cylinder face's triangles carry Anvil's cylinder record (exact mass properties, and
           // Insert Bends finds the bends already rounded in the customer's part from them)
-          var rec = importCylRecord(oc, f, N);
+          var rec = importCylRecord(oc, f, N), isPl = !rec && importPlaneFace(oc, f, N) ? 1 : 0;
           if (rec) anyRec = true;
+          if (isPl) anyPln = true;
           for (var i = 1; i <= tri.NbNodes(); i++) { var p = N(N(tri.Node(i)).Transformed(tr)); pos.push(p.X(), p.Y(), p.Z()); }
           for (var j = 1; j <= tri.NbTriangles(); j++) {
             var T = N(tri.Triangle(j)), a = T.Value(1) - 1, c = T.Value(3) - 1, bb = T.Value(2) - 1;
             if (rev) tris.push(base + a, base + c, base + bb); else tris.push(base + a, base + bb, base + c);
-            recs.push(rec);
+            recs.push(rec); pln.push(isPl);
           }
         }
         var out = { name: 'Solid' + (si + 1), positions: pos, triangles: tris };
         if (anyRec) out.recs = recs;
+        if (anyPln) out.pln = pln;
         return out;
       });
       return { solids: solids, faces: faces, ms: now() - t0, heal: { healed: hl.healed, failed: hl.failed } };

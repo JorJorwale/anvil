@@ -224,7 +224,10 @@ var Nest = (function () {
       if (it.form != null) { if (it.kind === 'mark') etchItem(it, 'FORM'); else if (it.kind === 'cut' && it.t === 'line') etchItem(it, 'HOLES'); return; }
       etchItem(it, 'ETCH');
     });
-    return part({ name: name || 'Flat', loops: flat.loops, qty: qty == null ? 1 : qty, marks: marks });
+    // rfRH: fitted with the flat's real corners (flat.corners), so a polygon hole is nested and written as its sides
+    var K = Kern(), ctol = K && K.cornerLookup && flat.corners && flat.corners.length ? Object.assign({}, K.DXF_TOL, { corner: K.cornerLookup(flat.corners) }) : null, loops = flat.loops;
+    if (ctol) loops = flat.loops.map(function (l) { var cv = null; try { cv = K.dxfLoopCurves(l, ctol); } catch (e) { cv = null; } return cv || l; });
+    return part({ name: name || 'Flat', loops: loops, qty: qty == null ? 1 : qty, marks: marks });
   }
   // a part whose marks are etched or formed on one face must not be mirrored: flipped over, its etch would face down
   // and its forms point the wrong way (the bends just reverse with the blank, so bend lines alone allow it)
