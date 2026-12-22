@@ -2,7 +2,7 @@
   // test-reports/2026-11-02-unchecked-items.md that differed: 5d (edge-flange mitres: 120° on a square corner, 90° on a
   // trapezoid) and 5c (Closed Corner, wall A's end flush with wall B's inside face), plus an audit of Tear Drop / Rolled
   // hems and jogs against their own flats. SolidWorks 2022 SP5 values from
-  // Output\SolidWorks Models\Anvil reference\2026-11-02\check-unmeasured\sheet\*.json (16 ga, T = R = .0598, K .5, inches).
+  // Desktop\Anvil\SolidWorks Reference\2026-11-02\check-unmeasured\sheet\*.json (16 ga, T = R = .0598, K .5, inches).
   (function () {
     group('rfIS: edge-flange mitres and Closed Corner d = 0 against SolidWorks; hems and jogs against their flats');
     function eq(a, b, label) { assert(a === b, label + ': ' + a + ', want ' + b); }

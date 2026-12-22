@@ -3,7 +3,7 @@ import json
 import os
 import sys
 
-OUT = r"C:\Users\Lucas\Desktop\Output\SolidWorks Models\Anvil reference\2026-11-02\check-unmeasured"
+OUT = r"C:\Users\Lucas\Desktop\Anvil\SolidWorks Reference\2026-11-02\check-unmeasured"
 a = sys.argv[1:]
 sec, rest = a[0], a[1:]
 i = rest.index("--") if "--" in rest else len(rest)

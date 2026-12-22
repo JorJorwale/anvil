@@ -17,7 +17,7 @@ desktop/node_modules/
 desktop/stage/
 desktop/dist/
 # the native OpenCascade addon (desktop/native): node-gyp's build folder and its npm packages; OpenCascade itself and
-# the collected addon live in Desktop\Output\Anvil Native, outside the repository
+# the collected addon live in Desktop\Anvil\Native, outside the repository
 desktop/native/build/
 desktop/native/node_modules/
 # the machine simulator's data (anvil/simulator): built from the shop's own files and the machine manual, kept out of

@@ -3,7 +3,7 @@
 SolidWorks 2022 SP5, driven only through its COM API from Python (pywin32). Scripts in `head-tools/sw-reference/`:
 `dwg_flats.py` (writes the three new flats), `dxfsum.py` (what a DXF holds, counted as sketch segments),
 `dwgcheck.py` (imports every file as a part sketch, reads it back), `unitprobe.py` (the mm / inch cause),
-`miter2.py`, `corner2.py`. Everything saved is in `C:\Users\Lucas\Desktop\Output\SolidWorks Models\Anvil reference\`
+`miter2.py`, `corner2.py`. Everything saved is in `C:\Users\Lucas\Desktop\Anvil\SolidWorks Reference\`
 (`dwg-check-*.SLDPRT`, `dwgcheck.json`, `miter-*.SLDPRT`, `miter2.json`, `corner-*.SLDPRT`, `corner2.json`; the new
 flats, their Anvil scripts and the probe files in `dwg-check\`).
 

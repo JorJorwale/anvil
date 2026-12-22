@@ -4,8 +4,8 @@ SolidWorks DXF / DWG import check (dwgcheck.py).
     python head-tools/sw-reference/dwg_flats.py
 
 Writes <name>.js (the Anvil part script), <name>-flat.dxf, <name>-flat.dwg and <name>.summary.json for each part
-below into OUT_DIR (Output\\SolidWorks Models\\Anvil reference\\dwg-check). The two older flats (u-bracket,
-normal-cut-bracket in Output\\Flat Patterns\\Anvil DWG test) were made the same way from examples 9 and 11.
+below into OUT_DIR (Desktop\\Anvil\\SolidWorks Reference\\dwg-check). The two older flats (u-bracket,
+normal-cut-bracket in Desktop\\Anvil\\Flat Patterns\\Anvil DWG test) were made the same way from examples 9 and 11.
 """
 import json
 import os
@@ -13,7 +13,7 @@ import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ANVIL = os.path.normpath(os.path.join(HERE, "..", "..", "anvil", "headless", "anvil.js"))
-OUT_DIR = r"C:\Users\Lucas\Desktop\Output\SolidWorks Models\Anvil reference\dwg-check"
+OUT_DIR = r"C:\Users\Lucas\Desktop\Anvil\SolidWorks Reference\dwg-check"
 
 HEAD = 'p.units("in");\np.sheet(0.0598, 0.0598, 0.5);\n'
 PARTS = {

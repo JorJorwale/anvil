@@ -2,7 +2,7 @@
   # occt_native.node: src/*.cc (hand-written runtime) + src/generated/*.cc (gen.js), linked against the OpenCascade 7.6.3
   # import libraries from build-occt.ps1. OCCT_DIR overrides where that install is.
   "variables": {
-    "occt_dir": "<!(node -p \"(process.env.OCCT_DIR || require('path').join(require('os').homedir(), 'Desktop', 'Output', 'Anvil Native', 'occt-7.6.3', 'install')).replace(/\\\\/g, '/')\")"
+    "occt_dir": "<!(node -p \"(process.env.OCCT_DIR || require('path').join(require('os').homedir(), 'Desktop', 'Anvil', 'Native', 'occt-7.6.3', 'install')).replace(/\\\\/g, '/')\")"
   },
   "targets": [
     {

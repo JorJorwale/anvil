@@ -2,7 +2,7 @@
 Inside: Closed (length 0.5), Open (length 0.5, gap 0.03), Tear Drop and Rolled (angle 270, radius 0.0598 =
 Anvil's defaults).  Records the flat size, the part's Y and Z extents and the volume.
 
-    python hem.py [types...]  -> Output\\SolidWorks Models\\Anvil reference\\hem-<type>[-outside].SLDPRT + hem.json
+    python hem.py [types...]  -> Desktop\\Anvil\\SolidWorks Reference\\hem-<type>[-outside].SLDPRT + hem.json
 """
 import sys
 

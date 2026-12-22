@@ -2,7 +2,7 @@
 (x = 3), offset 0.5, 90 deg, Bend Centerline, fixed side x < 3; each Dimension position x Fix projected length.
 Records the jogged flange's Y range (vertices with x > 3.5), the part's max X, volume and flat size.
 
-    python jog.py            -> Output\\SolidWorks Models\\Anvil reference\\jog-<pos>-<fix>.SLDPRT + jog.json
+    python jog.py            -> Desktop\\Anvil\\SolidWorks Reference\\jog-<pos>-<fix>.SLDPRT + jog.json
 """
 from swref import *
 

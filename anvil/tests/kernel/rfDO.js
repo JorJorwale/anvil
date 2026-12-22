@@ -1,6 +1,6 @@
   // --- rfDO (2026-10-27, lane DO: SolidWorks reference values) --- the same sheet-metal parts built in SolidWorks
   // (2022 SP5, the copy installed here) through its API and in Anvil; Anvil must land on SolidWorks' numbers within
-  // 1e-4 in. Scripts: head-tools/sw-reference/*.py; parts and raw JSON: Output\SolidWorks Models\Anvil reference;
+  // 1e-4 in. Scripts: head-tools/sw-reference/*.py; parts and raw JSON: Desktop\Anvil\SolidWorks Reference;
   // write-up: test-reports/2026-10-27-solidworks-reference.md. 16 ga steel 4 × 2 base flange (x 0..4, z 0..2,
   // y 0..T), T = R = 0.0598, K 0.5, Auto Relief rectangular 0.5.
   // Rows named 'rfDO TODO: …' hold a SolidWorks value Anvil does not reach yet: they pass, and their detail lists

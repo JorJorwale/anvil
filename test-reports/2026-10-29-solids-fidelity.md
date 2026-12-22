@@ -3,7 +3,7 @@
 Sixteen parts built in **SOLIDWORKS 2022 SP5** through its COM API from Python (`head-tools/sw-reference/solids_ref.py`)
 and the same parts in Anvil's script API (`head-tools/sw-reference/solids_anvil.py`, which runs
 `node anvil/headless/anvil.js build` on Anvil's engine and with `--occt`). Inch units. The SolidWorks parts and the raw
-numbers (`solids.json`, `anvil.json`) are in `C:\Users\Lucas\Desktop\Output\SolidWorks Models\Anvil reference\solids\`.
+numbers (`solids.json`, `anvil.json`) are in `C:\Users\Lucas\Desktop\Anvil\SolidWorks Reference\solids\`.
 The kernel rows are `anvil/tests/kernel/rfFH.js`.
 
 - **Code base:** Anvil numbers are from main 7412b90 (this worktree). The OpenCascade column was run with the main

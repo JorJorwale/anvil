@@ -1,14 +1,14 @@
 // collect.js — puts the native engine together in one folder: occt_native.node (build/Release, from node-gyp), the
 // loader lib/index.js and the OpenCascade DLLs it needs (from build-occt.ps1's install). That folder is what
 // `node anvil/headless/anvil.js ... --native <folder>` and the app load.
-//   node desktop/native/collect.js [outDir]   (default: Desktop\Output\Anvil Native\addon; OCCT_DIR: the OCCT install)
+//   node desktop/native/collect.js [outDir]   (default: Desktop\Anvil\Native\addon; OCCT_DIR: the OCCT install)
 'use strict';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const out = path.resolve(process.argv[2] || path.join(require('../output-dir.js')(), 'Anvil Native', 'addon'));
-const occt = process.env.OCCT_DIR || path.join(require('../output-dir.js')(), 'Anvil Native', 'occt-7.6.3', 'install');
+const out = path.resolve(process.argv[2] || path.join(require('../output-dir.js')(), 'Native', 'addon'));
+const occt = process.env.OCCT_DIR || path.join(require('../output-dir.js')(), 'Native', 'occt-7.6.3', 'install');
 const bin = path.join(occt, 'win64', 'vc14', 'bin');
 const node = path.join(__dirname, 'build', 'Release', 'occt_native.node');
 // the toolkits binding.gyp links (and what they link): every OpenCascade DLL the addon loads

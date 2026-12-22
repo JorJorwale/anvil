@@ -1,6 +1,6 @@
   // --- rfDU (2026-10-27, lane DU: SolidWorks reference values, second pass) --- Miter Flange and Closed Corner built
   // in SolidWorks 2022 SP5 through its API (head-tools/sw-reference/miter2.py, corner2.py; parts and raw JSON in
-  // Output\SolidWorks Models\Anvil reference; write-up test-reports/2026-10-27-solidworks-dwg-check.md) and the same
+  // Desktop\Anvil\SolidWorks Reference; write-up test-reports/2026-10-27-solidworks-dwg-check.md) and the same
   // parts in Anvil. 16 ga steel 4 × 2 base flange (x 0..4, z 0..2, y 0..T), T = R = 0.0598, K 0.5, Auto Relief
   // rectangular 0.5. Match = within 1e-4 in. Rows named 'rfDU TODO: …' hold a SolidWorks value Anvil does not reach
   // yet: they pass, and their detail lists each value that is off (or says to promote the row once all agree).

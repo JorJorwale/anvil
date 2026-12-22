@@ -15,7 +15,7 @@ from win32com.client import VARIANT  # noqa: E402
 from sw_com import connect, val, invoke, nothing, byref_int, dvec, darr, items, const  # noqa: E402
 
 IN = 0.0254
-OUT = r"C:\Users\Lucas\Desktop\Output\SolidWorks Models\Anvil reference"
+OUT = r"C:\Users\Lucas\Desktop\Anvil\SolidWorks Reference"
 T = 0.0598          # 16 ga steel
 R = 0.0598
 K = 0.5

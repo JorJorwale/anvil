@@ -1,5 +1,5 @@
   // --- rfGW (2026-11-02, lane swcheck) --- what the day's rounds added without a comparison, against SOLIDWORKS 2022 SP5 over COM
-  // (head-tools/sw-reference/ref3_*.py; raw JSON in Output\SolidWorks Models\Anvil reference\2026-11-02\check-unmeasured).
+  // (head-tools/sw-reference/ref3_*.py; raw JSON in Desktop\Anvil\SolidWorks Reference\2026-11-02\check-unmeasured).
   // Every number here was read from SolidWorks; test-reports/2026-11-02-unchecked-items.md has one row per item.
   (function () {
     group('rfGW: items checked against SolidWorks: open Base Flange, Bend Table, hole callouts, flange trims, Bend Outside jogs, Butt on Material Outside, Make Path, Derived Sketch, Cross-Break, Slot, Hinge, Symmetric');

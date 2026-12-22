@@ -1,6 +1,6 @@
   // --- rfFH (2026-10-29, lane FH: SolidWorks reference audit of solid features) --- the same 16 parts built in
   // SolidWorks 2022 SP5 through its API (head-tools/sw-reference/solids_ref.py; parts and raw solids.json in
-  // Output\SolidWorks Models\Anvil reference\solids) and here, inch units. Each row asserts Anvil's own-engine
+  // Desktop\Anvil\SolidWorks Reference\solids) and here, inch units. Each row asserts Anvil's own-engine
   // volume against SolidWorks' Mass Properties volume to 1e-4 relative. Rows named 'rfFH TODO: …' hold a SolidWorks
   // value Anvil does not reach yet: they pass, their detail gives Anvil vs SolidWorks, and they say to promote the
   // row once Anvil lands within 1e-4. Where Anvil only approximates (faceted fillet / sweep surfaces) a looser hard

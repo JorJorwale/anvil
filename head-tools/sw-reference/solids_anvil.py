@@ -13,7 +13,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNNER = os.path.normpath(os.path.join(HERE, "..", "..", "anvil", "headless", "anvil.js"))
-OUT = r"C:\Users\Lucas\Desktop\Output\SolidWorks Models\Anvil reference\solids"
+OUT = r"C:\Users\Lucas\Desktop\Anvil\SolidWorks Reference\solids"
 
 U = 'p.units("in");\n'
 PLATE_HOLE = U + 'p.sketch("Top").centerRect(0, 0, 3, 3).end();\np.extrude(1);\np.sketch("Top", 1).circle(0, 0, 0.5).end();\np.cut("through", { reverse: true });\n'

@@ -3,7 +3,7 @@
 //   npm run release -- --minor              next minor version (0.1.3 -> 0.2.0)
 //   npm run release -- --notes "What changed"   the text shown in the update prompt (default: the last commit's subject)
 //   npm run release -- --version 1.0.0      an exact version;  --out <folder>  another release folder (default
-//                                           %USERPROFILE%\Desktop\Output\Anvil Releases);  --keep 3  installers kept
+//                                           %USERPROFILE%\Desktop\Anvil\Releases);  --keep 3  installers kept
 // The version: the first release (no latest.json in the folder yet) uses package.json's version as it is; after that,
 // the newest released version bumped. package.json (and package-lock.json) get the new version.
 // Then: stage.js (fails with a clear message when the OpenCascade engine is missing), electron-builder NSIS, the
@@ -19,7 +19,7 @@ const { spawnSync } = require('child_process');
 const args = process.argv.slice(2);
 function opt(name, def) { const i = args.indexOf('--' + name); return i >= 0 && args[i + 1] != null ? args[i + 1] : def; }
 function fail(msg) { console.error('\nrelease.js: ' + msg + '\n'); process.exit(1); }
-const OUT = path.resolve(opt('out', path.join(require('./output-dir.js')(), 'Anvil Releases')));
+const OUT = path.resolve(opt('out', path.join(require('./output-dir.js')(), 'Releases')));
 const KEEP = Math.max(1, +opt('keep', 3) || 3);
 const PKG = path.join(__dirname, 'package.json'), LOCK = path.join(__dirname, 'package-lock.json');
 

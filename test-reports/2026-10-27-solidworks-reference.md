@@ -1,7 +1,7 @@
 # SolidWorks reference values for Anvil sheet metal (lane DO, 2026-10-27)
 
 Each part was built in SolidWorks through its COM API from Python (scripts in `head-tools/sw-reference/`), measured,
-saved to `C:\Users\Lucas\Desktop\Output\SolidWorks Models\Anvil reference\` (one `.SLDPRT` per case plus the raw
+saved to `C:\Users\Lucas\Desktop\Anvil\SolidWorks Reference\` (one `.SLDPRT` per case plus the raw
 `jog.json`, `flange.json`, `hem.json`), and then built in Anvil's script API in `anvil/tests/kernel/rfDO.js`.
 
 - **SolidWorks version:** the copy installed here is **SOLIDWORKS 2022 SP5**, not 2024. The numbers below are 2022's.

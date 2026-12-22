@@ -4,7 +4,7 @@ Anvil as a normal Windows program: its own window, Start menu and desktop shortc
 
 ## Install
 
-1. Open `Desktop\Output\Anvil Releases` and double-click **Anvil Setup 0.1.0.exe** (the newest number).
+1. Open `Desktop\Anvil\Releases` and double-click **Anvil Setup 0.1.0.exe** (the newest number).
 2. Windows may show a blue box, "Windows protected your PC". The installer is not signed with a paid certificate, so
    Windows does not know it yet. Click **More info**, then **Run anyway**. This happens once per new installer.
 3. It installs for you only (no administrator question) and opens Anvil. The shortcuts are called **Anvil**.
@@ -14,7 +14,7 @@ folder below.
 
 ## Updates
 
-When a new version is put in `Desktop\Output\Anvil Releases`, Anvil notices it (when it starts, and every two hours)
+When a new version is put in `Desktop\Anvil\Releases`, Anvil notices it (when it starts, and every two hours)
 and shows a small box at the bottom right: **Anvil 0.1.1 is ready — Restart to update / Later**.
 **Restart to update** closes Anvil (it asks first if something is not saved; **Cancel** keeps Anvil open and the box
 stays), installs the new version quietly and opens it again. If the install fails, the old Anvil opens again and says
@@ -34,7 +34,7 @@ To look for updates in another folder (for example a shared folder for several P
 and change `updateFolder` in `settings.json`, then restart Anvil:
 
 ```json
-{ "updateFolder": "C:\\Users\\Lucas\\Desktop\\Output\\Anvil Releases", "checkEveryHours": 2 }
+{ "updateFolder": "C:\\Users\\Lucas\\Desktop\\Anvil\\Releases", "checkEveryHours": 2 }
 ```
 
 ## OpenCascade: which engine Anvil uses
@@ -157,7 +157,7 @@ setting `ANVIL_TEST_MAIN_ERRORS=1`; a crashed GPU process).
 | Settings, recovered work, theme, window size | `%APPDATA%\Anvil` (kept through updates and uninstall) |
 | Problem reports (newest 30) | `%APPDATA%\Anvil\reports` |
 | Parts, DXF, DWG, STEP, PDF you save | wherever you choose in the Save As box (it remembers the last folder) |
-| New installers | `Desktop\Output\Anvil Releases` (the newest 3 are kept) |
+| New installers | `Desktop\Anvil\Releases` (the newest 3 are kept) |
 
 DWG save and open use the LibreDWG converter that comes with the installer, or the free ODA File Converter when it is
 installed (it is used first).
@@ -175,7 +175,7 @@ npm run release -- --notes "Bend table fix"     the text shown in the update box
 
 The build needs the OpenCascade engine in `anvil\vendor\occt` (fetch it once with
 `powershell -ExecutionPolicy Bypass -File anvil\vendor\get-occt.ps1`) and OpenCascade for Windows, the addon folder
-`Desktop\Output\Anvil Native\addon` (built by `desktop\native`, see its README; `ANVIL_OCCT_NATIVE` names another
+`Desktop\Anvil\Native\addon` (built by `desktop\native`, see its README; `ANVIL_OCCT_NATIVE` names another
 folder); without either the build stops and says so. The addon goes in the program's `resources\occt-native` folder,
 outside the app archive, and `occt-host.js` (the process that runs it) next to the archive. LibreDWG
 (`anvil\vendor\get-libredwg.ps1`) is included when it is there.

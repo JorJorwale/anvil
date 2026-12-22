@@ -55,7 +55,7 @@ const USAGE = [
   '                                              Check Sketch summary (a DWG through the ODA File Converter or LibreDWG)',
   '',
   '--native [dir]: with --occt (implied), OpenCascade 7.6.3 native for Windows (desktop/native) instead of the WebAssembly',
-  '      engine; dir holds index.js + occt_native.node + DLLs (default ANVIL_OCCT_NATIVE, else Desktop\\Output\\Anvil Native\\addon)',
+  '      engine; dir holds index.js + occt_native.node + DLLs (default ANVIL_OCCT_NATIVE, else Desktop\\Anvil\\Native\\addon)',
   'Global options: --quiet (summary only on stdout), --verbose (list the engine files as they load).'
 ].join('\n');
 

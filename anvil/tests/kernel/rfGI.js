@@ -1,5 +1,5 @@
   // --- rfGI (2026-11-02, lane lofts) --- lofts through three or more sections on Anvil's engine against SolidWorks 2022 SP5,
-  // measured by head-tools/sw-reference/ref2_loft.py (raw JSON in Output\SolidWorks Models\Anvil reference\2026-11-02\json\loft):
+  // measured by head-tools/sw-reference/ref2_loft.py (raw JSON in Desktop\Anvil\SolidWorks Reference\2026-11-02\json\loft):
   // the volume of each part, and the outline of the cut face at each height, as radii along 16 rays at 5° + k·22.5° in the
   // world XZ plane. The rule (kernel-features.js matchLoftSections, loftKnots, splineLoftGrid): a natural cubic spline through
   // corresponding points of the sections, chord-length knots from the points at u = 0 and 0.5 of each piece, arcs treated as

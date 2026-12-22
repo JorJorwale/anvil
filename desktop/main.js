@@ -47,15 +47,21 @@ function testLog(event, data) {
 }
 
 // ---- settings (user-editable) and state (the app's own) in the user-data folder ----------------------------------
-// the Desktop that holds Output: %USERPROFILE%\Desktop (the shop PC), else the Desktop Windows reports (kept in OneDrive on the home PC)
-const DESKTOP = (() => { const d = path.join(app.getPath('home'), 'Desktop'); if (fs.existsSync(path.join(d, 'Output'))) return d; try { return app.getPath('desktop'); } catch (e) { return d; } })();
-const DEFAULT_RELEASES = path.join(DESKTOP, 'Output', 'Anvil Releases');
+// the Desktop that holds the Anvil folder (Desktop\Anvil: Releases, Native): %USERPROFILE%\Desktop (the shop PC), else the Desktop Windows reports (kept in OneDrive on the home PC)
+const DESKTOP = (() => { const d = path.join(app.getPath('home'), 'Desktop'); if (fs.existsSync(path.join(d, 'Anvil'))) return d; try { return app.getPath('desktop'); } catch (e) { return d; } })();
+const DEFAULT_RELEASES = path.join(DESKTOP, 'Anvil', 'Releases');
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')); } catch (e) { return null; } }
 function writeJson(file, obj) { try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(obj, null, 2)); } catch (e) { /* ignore */ } }
 function settingsFile() { return path.join(app.getPath('userData'), 'settings.json'); }
 function settings() {
   const s = readJson(settingsFile());
   const out = Object.assign({ updateFolder: DEFAULT_RELEASES, checkEveryHours: 2 }, s || {});
+  // the release folder moved from Desktop\Output\Anvil Releases to Desktop\Anvil\Releases (2026-12-02): a settings file
+  // that still names the old default, now gone, follows it to the new one
+  if (s && typeof out.updateFolder === 'string' && /[\\/]Output[\\/]Anvil Releases[\\/]?$/i.test(out.updateFolder) && !fs.existsSync(out.updateFolder)) {
+    out.updateFolder = DEFAULT_RELEASES;
+    writeJson(settingsFile(), out);
+  }
   if (!s) writeJson(settingsFile(), out);   // written once so it can be found and edited
   return out;
 }
@@ -404,7 +410,7 @@ function setupMenu() {
 // One utility process per engine start (the page's startWorker); the page stops it (terminate: Cancel, a model switch)
 // by killing it, so a long build never blocks the next one. The page and the process talk directly on a MessagePort.
 const OCCT_ADDON = path.resolve(process.env.ANVIL_OCCT_NATIVE ||
-  (app.isPackaged ? path.join(process.resourcesPath, 'occt-native') : path.join(DESKTOP, 'Output', 'Anvil Native', 'addon')));
+  (app.isPackaged ? path.join(process.resourcesPath, 'occt-native') : path.join(DESKTOP, 'Anvil', 'Native', 'addon')));
 // shipped unpacked (asarUnpack), next to app.asar
 const OCCT_HOST = path.join(__dirname, 'occt-host.js').replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
 const occtHosts = new Map();   // id -> { child, wc, stopped }

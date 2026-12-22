@@ -20,7 +20,7 @@ import pythoncom  # noqa: E402
 from swref import sw_app, new_part, plane, features, IN  # noqa: E402
 from sw_com import val, nothing, items  # noqa: E402
 
-OUT = r"C:\Users\Lucas\Desktop\Output\SolidWorks Models\Anvil reference\solids"
+OUT = r"C:\Users\Lucas\Desktop\Anvil\SolidWorks Reference\solids"
 D5 = math.radians(5)
 
 

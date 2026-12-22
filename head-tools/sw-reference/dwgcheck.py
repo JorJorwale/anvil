@@ -19,7 +19,7 @@ from sw_com import byref_int  # noqa: E402
 import win32com.client as wc  # noqa: E402
 from dxfsum import summary  # noqa: E402
 
-TEST = r"C:\Users\Lucas\Desktop\Output\Flat Patterns\Anvil DWG test"
+TEST = r"C:\Users\Lucas\Desktop\Anvil\Flat Patterns\Anvil DWG test"
 NEW = os.path.join(OUT, "dwg-check")
 FILES = {
     "u-bracket": os.path.join(TEST, "u-bracket-flat"),

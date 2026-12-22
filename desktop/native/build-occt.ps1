@@ -9,7 +9,7 @@
 #   <Root>\install                      headers (inc), import libraries (win64\vc14\lib) and DLLs (win64\vc14\bin)
 # -Jobs: parallel compile jobs (8 keeps the PC usable). -Step configure|build|install|all.
 param(
-  [string]$Root = "$env:USERPROFILE\Desktop\Output\Anvil Native\occt-7.6.3",
+  [string]$Root = "$env:USERPROFILE\Desktop\Anvil\Native\occt-7.6.3",
   [int]$Jobs = 8,
   [string]$Step = 'all'
 )

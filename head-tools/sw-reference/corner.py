@@ -10,7 +10,7 @@ Records the volume, the flat size and flat volume, and the second wall's end (it
     though the same flange alone on the plate builds - so no tray to close.  The closed-corner calls below
     (marks 1 / 0x40000000, IClosedCornerFeatureData) follow the API help example and are untested.
 
-    python corner.py   -> Output\\SolidWorks Models\\Anvil reference\\corner-<type>-<open|closed>.SLDPRT + corner.json
+    python corner.py   -> Desktop\\Anvil\\SolidWorks Reference\\corner-<type>-<open|closed>.SLDPRT + corner.json
 """
 from swref import *
 

@@ -4,7 +4,7 @@ The sketch items QUEUE.md listed as "not yet compared with a live SolidWorks sea
 SolidWorks 2022 (30.5, PID 2300) over its COM API. Only new throwaway documents were used: 6 in total (5 parts, 1
 drawing), each closed with `CloseDoc` without saving. No document was open in SolidWorks at the start. Handle count
 13,657 at the start, 34,385 after the last document (limit 250,000). Scripts and raw results:
-`C:\Users\Lucas\Desktop\Output\Drawings\Anvil sketch check 2026-11-04\` (`sw_part_checks.py` → `part_checks.json`,
+`C:\Users\Lucas\Desktop\Anvil\Drawings\Anvil sketch check 2026-11-04\` (`sw_part_checks.py` → `part_checks.json`,
 `sw_part_checks2.py` → `part_checks2.json`, `sw_checks3.py` → `checks3.json`, `sw-block-test.dxf`). Option meanings
 come from the SolidWorks 2022 help installed on the machine (`sldworks.chm`).
 

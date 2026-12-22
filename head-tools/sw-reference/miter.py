@@ -8,7 +8,7 @@ Inside, rip gap 0.01.  Records the flat size and volume, the part volume and ext
     reliably either.  Next try: IFeatureManager.CreateDefinition has no miter type in 2022; record a macro of
     the PropertyManager in SolidWorks to see the selection marks it uses.
 
-    python miter.py   -> Output\\SolidWorks Models\\Anvil reference\\miter.SLDPRT + miter.json
+    python miter.py   -> Desktop\\Anvil\\SolidWorks Reference\\miter.SLDPRT + miter.json
 """
 from swref import *
 

@@ -23,15 +23,15 @@ in Node 24 and in Electron 44 (the app).
 
 Needs Visual Studio 2022 Build Tools with the C++ workload (brings CMake, Ninja and the Windows SDK), Node 24, Python 3
 (node-gyp uses it) and the WebAssembly engine fetched once (`anvil/vendor/get-occt.ps1`; the typings and the recorder
-need it). Everything built goes to `Desktop\Output\Anvil Native`.
+need it). Everything built goes to `Desktop\Anvil\Native`.
 
 ```powershell
 cd desktop\native
 npm install                       # node-addon-api 8.9.2 (does not build anything)
-npm run occt                      # OpenCascade 7.6.3: ~48 MB download, ~18 min with 8 jobs -> Output\Anvil Native\occt-7.6.3\install
+npm run occt                      # OpenCascade 7.6.3: ~48 MB download, ~18 min with 8 jobs -> Desktop\Anvil\Native\occt-7.6.3\install
 npm run gen                       # src/generated from api-surface.json
 npm run build                     # occt_native.node (node-gyp; fetches the Node headers the first time)
-npm run collect                   # -> Output\Anvil Native\addon (index.js + occt_native.node + DLLs, ~40 MB)
+npm run collect                   # -> Desktop\Anvil\Native\addon (index.js + occt_native.node + DLLs, ~40 MB)
 cd ..\..
 node anvil/headless/anvil.js example --all --occt --native
 node anvil/headless/occt-tests.js --native
@@ -39,7 +39,7 @@ node anvil/headless/occt-tests.js --native
 
 On a PC whose Desktop is kept in OneDrive (the home PC, 2026-11-13): build OpenCascade outside OneDrive
 (`build-occt.ps1 -Root "$env:LOCALAPPDATA\AnvilBuild\occt-7.6.3"`) and set `OCCT_DIR` to its `install` folder for
-`npm run build` and `npm run collect`; `Desktop\Output` itself is found by `desktop/output-dir.js`. If node-gyp says
+`npm run build` and `npm run collect`; `Desktop\Anvil` itself is found by `desktop/output-dir.js`. If node-gyp says
 "Could not find any Visual Studio installation", run it from Visual Studio's environment:
 `cmd /c "call <BuildTools>\VC\Auxiliary\Build\vcvars64.bat && node ..\node_modules\node-gyp\bin\node-gyp.js rebuild --jobs 8"`.
 After a build, `node anvil/headless/occt-tests.js --native` must give the same count as without `--native`: a lower

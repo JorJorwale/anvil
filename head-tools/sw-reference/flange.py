@@ -2,7 +2,7 @@
 4 in edge at z = 2 (top face), Material Inside, at 90 / 120 / 135 deg, flange length measured Outer Virtual
 Sharp and Tangent.  Records the flat size, the flange tip (the vertices with the largest Y) and the volume.
 
-    python flange.py [angles...]  -> Output\\SolidWorks Models\\Anvil reference\\flange-<angle>-<ref>.SLDPRT + flange.json
+    python flange.py [angles...]  -> Desktop\\Anvil\\SolidWorks Reference\\flange-<angle>-<ref>.SLDPRT + flange.json
 """
 import sys
 

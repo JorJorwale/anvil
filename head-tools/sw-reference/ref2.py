@@ -3,7 +3,7 @@
 Everything here drives the user's running SolidWorks over COM, and only in documents this process created:
   * Session records the documents open at the start; new() refuses a title that was already open; close() refuses
     any title it did not create. There is no CloseAllDocuments, no rebuild or save of anything else.
-  * Parts go to OUT2 (Output\\SolidWorks Models\\Anvil reference\\2026-11-02); per-case JSON to OUT2\\json\\<section>\\.
+  * Parts go to OUT2 (Desktop\\Anvil\\SolidWorks Reference\\2026-11-02); per-case JSON to OUT2\\json\\<section>\\.
   * A case already dumped is skipped, so a hiccup costs one case (pass --force to redo).
 Inches and degrees here, metres and radians to the API. Frame: Anvil's = SolidWorks' (Y up; Top sketch x = X, y = -Z;
 Front x = X, y = Y; Right x = -Z, y = Y). A sheet-metal part has SolidWorks' sheet at y -T..0, Anvil's at 0..T:
@@ -26,7 +26,7 @@ import win32com.client as wc  # noqa: E402
 from sw_com import val, nothing, dvec, darr, items  # noqa: E402
 
 IN = 0.0254
-OUT2 = r"C:\Users\Lucas\Desktop\Output\SolidWorks Models\Anvil reference\2026-11-02"
+OUT2 = r"C:\Users\Lucas\Desktop\Anvil\SolidWorks Reference\2026-11-02"
 PLANES = {"Front": 0, "Top": 1, "Right": 2}
 
 

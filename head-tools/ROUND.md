@@ -89,7 +89,7 @@ the round's last push, when any app file changed, build the next version for the
 cd desktop; npm run release -- --notes "<one line per lane, plain English>"
 ```
 It bumps the patch version, builds `Anvil Setup <version>.exe` (OpenCascade and LibreDWG bundled from `anvil/vendor/`)
-into `C:\Users\Lucas\Desktop\Output\Anvil Releases\` with `latest.json`, and keeps the newest 3; the installed app offers
+into `C:\Users\Lucas\Desktop\Anvil\Releases\` with `latest.json`, and keeps the newest 3; the installed app offers
 "Restart to update" within 2 hours. Commit the bumped `desktop/package.json` with the round notes. After a fresh
 `npm ci` in desktop/, run `node node_modules\electron\install.js` (npm blocks install scripts; it unpacks Electron from
 its local cache). `node check.js` (desktop/) proves the unpacked build: loads clean, builds a part, OpenCascade drives it.

@@ -1,6 +1,6 @@
 # Checked against SolidWorks: what today's rounds added without a comparison (lane swcheck, 2026-11-02)
 
-SOLIDWORKS 2022 SP5 over COM from Python (`head-tools/sw-reference/ref3_*.py`), the same input in Anvil (`anvil/tests/kernel/rfGW.js`, `smoke/rfGW.js`). Raw JSON, the saved parts and the drawing: `C:\Users\Lucas\Desktop\Output\SolidWorks Models\Anvil reference\2026-11-02\check-unmeasured\`.
+SOLIDWORKS 2022 SP5 over COM from Python (`head-tools/sw-reference/ref3_*.py`), the same input in Anvil (`anvil/tests/kernel/rfGW.js`, `smoke/rfGW.js`). Raw JSON, the saved parts and the drawing: `C:\Users\Lucas\Desktop\Anvil\SolidWorks Reference\2026-11-02\check-unmeasured\`.
 
 27 rows: **9 match, 7 fixed, 7 differ, 4 need a person.** 54 documents, 12,236 handles at the start, 252,188 at the end, no document left open.
 
