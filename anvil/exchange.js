@@ -6320,10 +6320,12 @@ var Exchange = (function () {
   }
   // recs (optional): one record per soup triangle, kept for the triangles that survive (result.recs)
   // pln (rfRH): 1 per soup triangle of a PLANE face, kept likewise (result.pln)
-  function weldSoup(soup, recs, fid, pln) {   // fid (lane MR): one free-form face index per soup triangle, kept likewise (result.fid)
+  // grid (lane flatstep, rfRJ): the weld's cells per unit length (default WELD: 1e6); finishImport passes the document
+  // unit's
+  function weldSoup(soup, recs, fid, pln, grid) {   // fid (lane MR): one free-form face index per soup triangle, kept likewise (result.fid)
     var pos = [], tris = [], map = {}, keep = recs ? [] : null, keepF = fid ? [] : null, keepP = pln ? [] : null;
     for (var i = 0; i < soup.length; i += 3) {
-      var k = wkey(soup[i], soup[i + 1], soup[i + 2]), v = map[k];
+      var k = grid ? Math.round(soup[i] * grid) + ',' + Math.round(soup[i + 1] * grid) + ',' + Math.round(soup[i + 2] * grid) : wkey(soup[i], soup[i + 1], soup[i + 2]), v = map[k];
       if (v == null) { v = map[k] = pos.length / 3; pos.push(soup[i], soup[i + 1], soup[i + 2]); }
       tris.push(v);
     }
@@ -6557,8 +6559,8 @@ var Exchange = (function () {
   // the caps between an edge's close samples and a far corner went, 14 open edges) gives its longest edge to its
   // neighbour across it when both lie on one face (same record, same free face, normals within 1e-6 of each other)
   // and both new triangles are larger and turn the same way. The mesh stays closed and the same shape.
-  function flipSlivers(m) {
-    var P = m.positions, T = m.triangles, nT = T.length / 3, TH = 1e-12, done = 0;
+  function flipSlivers(m, th) {
+    var P = m.positions, T = m.triangles, nT = T.length / 3, TH = th > 0 ? th : 1e-12, done = 0;
     function cr(a, b, c) {
       var A = 3 * a, B = 3 * b, C = 3 * c, u0 = P[B] - P[A], u1 = P[B + 1] - P[A + 1], u2 = P[B + 2] - P[A + 2], v0 = P[C] - P[A], v1 = P[C + 1] - P[A + 1], v2 = P[C + 2] - P[A + 2];
       return [u1 * v2 - u2 * v1, u2 * v0 - u0 * v2, u0 * v1 - u1 * v0];
@@ -6611,14 +6613,21 @@ var Exchange = (function () {
     var target = units === 'in' ? 25.4 : 1, s = (toMM || 1) / target;
     if (format !== 'step' && format !== '3mf') s = (opts.sourceUnits === 'in' ? 25.4 : opts.sourceUnits === 'cm' ? 10 : opts.sourceUnits === 'm' ? 1000 : 1) / target;
     var out = [], tris = 0, open = 0, names = {};
+    // lane flatstep (rfRJ): the lengths this works to are lengths of the part, not numbers: the weld's cell and the
+    // T-junction reach are a millionth of an INCH (2.54e-5 mm), the sliver limits that squared, whichever unit the
+    // document is in. They were 1e-6 of the document's unit, so in a millimetre document they were 25.4 times
+    // tighter: a part whose corners sit 6.9e-7 in off an edge (Anvil's own solid after a boolean's heal, 17 nm) read
+    // closed into an inch document and with 4 open edges into a millimetre one. inchLen: an inch in the document's
+    // unit (1 in inches: nothing changes there, bit for bit).
+    var inchLen = units === 'in' ? 1 : 25.4;
     solids.forEach(function (sol, i) {
       var pos = sol.positions.map(function (x) { return x * s; });
       // mesh formats carry float32 (STL) or short decimals: T-junctions are found within 1e-6 of the part's size
       var bx = boxOf(pos), ext = Math.max(bx.max[0] - bx.min[0], bx.max[1] - bx.min[1], bx.max[2] - bx.min[2]) || 1;
-      var tol = format === 'step' ? 1e-6 : Math.max(1e-6, ext * 1e-6);
+      var tol = format === 'step' ? 1e-6 * inchLen : Math.max(1e-6 * inchLen, ext * 1e-6);
       var polys = [], memo = [];
       var recs = sol.recs ? sol.recs.map(function (F) { return F ? mapRecord(F, memo, function (p) { return scale(p, s); }, function (d) { return d; }, s) : null; }) : null;
-      var w = weldSoup(expand(pos, sol.triangles), recs, sol.fid, sol.pln);
+      var w = weldSoup(expand(pos, sol.triangles), recs, sol.fid, sol.pln, inchLen === 1 ? 0 : WELD / inchLen);
       // lane stepreal2: two triangles on the same three vertices, wound opposite ways, are a fold of no volume (two
       // faces meeting in a cusp each cut the same sliver off their shared boundary): both go, their edges cancel
       var twin = {}, dead = null;
@@ -6632,7 +6641,7 @@ var Exchange = (function () {
         var a = w.triangles[t], b = w.triangles[t + 1], c = w.triangles[t + 2];
         var pa = [w.positions[a * 3], w.positions[a * 3 + 1], w.positions[a * 3 + 2]], pb = [w.positions[b * 3], w.positions[b * 3 + 1], w.positions[b * 3 + 2]], pc = [w.positions[c * 3], w.positions[c * 3 + 1], w.positions[c * 3 + 2]];
         var nn = cross(sub(pb, pa), sub(pc, pa)), l = len(nn);
-        if (l < 1e-14) continue;
+        if (l < 1e-14 * inchLen * inchLen) continue;
         nn = scale(nn, 1 / l);
         var poly = { idx: [a, b, c], n: nn, w: dot(nn, pa) };
         if (w.recs && w.recs[t / 3]) poly.srf = w.recs[t / 3];
@@ -6642,7 +6651,7 @@ var Exchange = (function () {
       }
       splitTJunctions(w.positions, polys, tol);
       var m = fanPolygons(w.positions, polys);
-      if (format === 'step') flipSlivers(m);
+      if (format === 'step') flipSlivers(m, 1e-12 * inchLen * inchLen);
       // lane MR: the free-form faces this solid still has, their triangles tagged (0 = none, else face index + 1)
       var freeTri = null, freeFaces = null;
       if (w.fid) {
@@ -6659,7 +6668,11 @@ var Exchange = (function () {
       names[nm] = true;
       tris += compact.triangles.length / 3;
       open += m.openEdges;
-      var solid = { name: nm, positions: compact.positions.map(function (x) { return Math.round(x * 1e9) / 1e9; }), triangles: compact.triangles };
+      // (lane flatstep) kept to 1e-10 mm or 1e-11 in: the same fineness in both units (it was 1e-9 of the unit: 1e-9 in,
+      // 25 times coarser than a millimetre document's grid, moved the volume of a small 16 ga part 6.6e-9 of itself
+      // against the same file read in mm, and 1e-9 mm did as much to a part 8 mm across)
+      var grid = inchLen === 1 ? 1e11 : 1e10;
+      var solid = { name: nm, positions: compact.positions.map(function (x) { return Math.round(x * grid) / grid; }), triangles: compact.triangles };
       if (sol.color) solid.color = sol.color;
       if (m.triSurf) solid.curves = curvesOf(m.triSurf);
       if (freeFaces && freeFaces.length) { solid.free = packFree(freeFaces); solid.free.runs = tagRuns(freeTri); }

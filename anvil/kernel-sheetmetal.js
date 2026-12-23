@@ -196,10 +196,33 @@
 
   // ------------------------------------------------------------------ sheet metal: edge flange and flat pattern
 
+  // lane flatstep (rfRJ): bendSegs(A, R, T) -> how many equal chords a bend is drawn with: the ONE source for every
+  // function that builds a bend, takes it apart or puts it back (flangeProfile, wrapRegion, wrapCut, bendCapPolys, the
+  // tapers' zone lines, ccWrapRebuild, Insert Bends' wedges, the open-profile Base Flange): they compare chords to 1e-6
+  // of the radius, so a bend may never have a vertex off its even angle. 8 per 90 degrees, 4 at least. The bend's outer
+  // surface crosses the plane of the sheet's own face (u = 0) at thz, a roll once more at 360 degrees - thz; a chord
+  // vertex a hair off that plane (R .075, T .06: R / (R + T) = cos 56.25 degrees, the fifth vertex of a 90 degree bend
+  // 2e-6 under it) is inside the boolean's heal band when the flange is united with the sheet: the union moved the
+  // sheet's corners 6.9e-7 and, with a hole anywhere in the plate, left 17 open edges. A count that puts a vertex within
+  // 2e-4 of the plane (at smBool's scale), yet not on it, is passed over for the next one (9 chords for that bend).
+  function bendSegs(A, R, T) {
+    var n0 = Math.max(4, Math.round(8 * A / (Math.PI / 2)));
+    if (!smWhole.profile || !(T > 0) || !(R > 0)) return n0;
+    var thz = Math.acos(R / (R + T)), zAng = 2e-4 / smScale(T) / ((R + T) * Math.sin(thz));
+    function hair(n) {
+      for (var s = 1; s < n; s++) {
+        var th = A * s / n, d = Math.min(Math.abs(th - thz), Math.abs(th - (2 * Math.PI - thz)));
+        if (d < zAng && d > 1e-12) return true;
+      }
+      return false;
+    }
+    for (var n = n0; n < n0 + 8; n++) if (!hair(n)) return n;
+    return n0;
+  }
   // Flange section in the (o, u) frame: o across the edge (outward), u along the fold. The strip o ∈ [-ov, 0] overlaps
   // the sheet so the union is watertight; the material actually added is the o >= 0 part (bend + wall).
   function flangeProfile(A, R, T, L, ov) {
-    var segs = Math.max(4, Math.round(8 * A / (Math.PI / 2)));
+    var segs = bendSegs(A, R, T);
     var inner = [], outer = [];
     for (var s = 0; s <= segs; s++) {
       var th = A * s / segs;
@@ -264,6 +287,242 @@
       return q;
     }) };
   }
+  // ---- lane flatstep (rfRJ): one flat face, one mesh face -------------------------------------------------------------
+  // A boolean may leave a vertex up to its heal distance off the face it lies on (csg.js healCracks: 2 EPSILON = 2e-5,
+  // 1.25e-6 at smBool's 16x; planar() then fans the polygon). meshFromBody keeps a plane's polygons as one face only
+  // while every vertex is within 1e-8 of the body's size of it (rfHL: the nearly flat facets of a loft are not a face);
+  // past that it splits them into the pieces that share whole edges, and after a boolean (T-junctions) few do. A
+  // 6.614 x 5.259 plate, T .06, R .075 (R / (R + T) = cos 56.25 degrees: a chord vertex of the bend's outer surface
+  // lies 2e-6 off the sheet's own plane) had the corners of its top face moved 6.9e-7 by its first Edge Flange, and
+  // the top face came back as 2 to 60 faces: the next Edge Flange was built on one piece of its edge (3.937 in of
+  // 6.614, bend line and all, no warning; 318 of 880 plates in a sweep of angles, orders, holes and two thicknesses),
+  // and the flat pattern unfolded one piece of the base (half the plate, the other flanges gone).
+  // wholeFaces(mesh) -> a mesh whose flat faces are whole: faces of one tag (body, part, Split Line) whose planes agree
+  // (normals within the mesher's own PLANE_COS, every vertex of the one within FACE_HEAL of the other's plane) are one
+  // face again (normal, w, polys, area, centroid, body, part: what faceOutline / bodyEdges and the unfold read; start /
+  // count stay the first piece's, so they are not a triangle range any more). A bend facet (polygon.surf) and a B-rep
+  // face (polygon.face: OpenCascade's, which the mesher never splits) stay as they are. `mesh` itself when nothing
+  // was split, so a clean part's faces, edges and their order are what they were.
+  // FACE_HEAL: twice the heal's reach at scale 1 (an absolute number, as the boolean's own tolerance is), or 4e-6 of the
+  // part's size where that is more: the same part read from an inch STEP into a millimetre document carries its
+  // maker's noise 25.4 times larger (6.9e-7 in = 1.75e-5 mm, and the planes of the fanned slivers 1.6e-4 mm apart at
+  // the origin). Far below any sheet thickness or relief. healOf(mesh): the mesh's, kept on it.
+  var FACE_HEAL = 4e-5;
+  function meshDiagOf(mesh) {
+    if (!mesh || !mesh.faces) return 0;
+    if (mesh.__diag == null) {
+      var all = [];
+      for (var i = 0; i < mesh.faces.length; i++) { var ps = mesh.faces[i].polys; if (ps) for (var j = 0; j < ps.length; j++) all.push(ps[j]); }
+      var d = (_.bodyDiag ? _.bodyDiag(all) : 0) || 0;
+      try { Object.defineProperty(mesh, '__diag', { value: d, enumerable: false, writable: true }); } catch (e) { return d; }
+    }
+    return mesh.__diag;
+  }
+  function healOf(mesh) { return Math.max(FACE_HEAL, 4e-6 * meshDiagOf(mesh)); }
+  // K.smWhole: the four layers of this lane, each a switch so a test can show what each one does alone (all on, always):
+  // profile (bendSegs keeps a chord vertex off the heal band: the cause), faces (wholeFaces), edges (wholeEdges),
+  // corner (flangeLayout checks the picked edge against the sheet's corner itself, cornerSpan, and takes all of it;
+  // off, a flange on a piece of its edge is only recorded: record.narrow, which the flat warns about)
+  var smWhole = K.smWhole = { profile: true, faces: true, edges: true, corner: true };
+  function wholeFaces(mesh) {
+    var faces = mesh && mesh.faces;
+    if (!smWhole.faces || !faces || faces.length < 2 || !_.planeClusters) return mesh;
+    // the pieces of one face come from one of the mesher's clusters: found again with its own tolerance (the plane of
+    // a fanned sliver is tilted, so its offset at the origin is no measure), then judged by their vertices
+    var HEAL = healOf(mesh), clusters = _.planeClusters(Math.max(HEAL, _.planeTol ? _.planeTol(meshDiagOf(mesh)) : HEAL)), tagOf = _.meshTagOf, out = [], merged = false;
+    function within(f, n, w) {
+      for (var a = 0; a < f.polys.length; a++) {
+        var vs = f.polys[a].vertices;
+        for (var b = 0; b < vs.length; b++) { var q = vs[b].pos, d = n[0] * q.x + n[1] * q.y + n[2] * q.z - w; if (d > HEAL || d < -HEAL) return false; }
+      }
+      return true;
+    }
+    // (review 4) every piece of a group within HEAL of the plane (n, w)? Asked for each piece that joins, of all that
+    // joined before: a top face in 3 000 slivers (a perforated panel whose flange ends a hair off the face) took 5 s a
+    // flange that way. The group keeps the box of its vertices in its first piece's frame (along the normal and two
+    // ways across); when the plane holds the whole box it holds every vertex, and only a box that is not held is
+    // settled by the vertices themselves, so the answer is the one the vertices give.
+    function boxOf(g, f) {
+      var B = g.box;
+      if (!B) { var n0 = norm(f.normal), e1 = norm(cross(n0, Math.abs(n0[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])); B = g.box = { n: n0, e1: e1, e2: cross(n0, e1), lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity] }; }
+      for (var a = 0; a < f.polys.length; a++) {
+        var vs = f.polys[a].vertices;
+        for (var b = 0; b < vs.length; b++) {
+          var q = vs[b].pos, c = [B.n[0] * q.x + B.n[1] * q.y + B.n[2] * q.z, B.e1[0] * q.x + B.e1[1] * q.y + B.e1[2] * q.z, B.e2[0] * q.x + B.e2[1] * q.y + B.e2[2] * q.z];
+          for (var k = 0; k < 3; k++) { if (c[k] < B.lo[k]) B.lo[k] = c[k]; if (c[k] > B.hi[k]) B.hi[k] = c[k]; }
+        }
+      }
+    }
+    function groupWithin(g, n, w) {
+      var B = g.box, cf = [dot(n, B.n), dot(n, B.e1), dot(n, B.e2)], top = -w, bot = -w, slack = 1e-9 * HEAL;
+      for (var k = 0; k < 3; k++) { top += Math.max(cf[k] * B.lo[k], cf[k] * B.hi[k]); bot += Math.min(cf[k] * B.lo[k], cf[k] * B.hi[k]); }
+      if (top <= HEAL - slack && bot >= -HEAL + slack) return true;
+      return g.list.every(function (x) { return within(x, n, w); });
+    }
+    for (var i = 0; i < faces.length; i++) {
+      var f = faces[i], p0 = f.polys && f.polys[0];
+      if (!p0 || p0.surf || p0.face != null) { out.push(f); continue; }
+      var pl = { normal: { x: f.normal[0], y: f.normal[1], z: f.normal[2] }, w: f.w }, tag = (tagOf ? tagOf(p0) : String(f.body || 0)) + (f.part != null ? '|P' + f.part : '');
+      var c = clusters.find(pl, tag), g = c ? c.value : null;
+      if (g && within(f, g.face.normal, g.face.w) && groupWithin(g, f.normal, f.w)) { g.list.push(f); boxOf(g, f); merged = true; continue; }
+      g = { face: f, list: [f], at: out.length };
+      if (!c) boxOf(g, f);
+      if (!c) clusters.add(pl, tag, g);
+      out.push(g);
+    }
+    if (!merged) return mesh;
+    var res = {};
+    Object.keys(mesh).forEach(function (k) { res[k] = mesh[k]; });
+    try { Object.defineProperty(res, '__diag', { value: meshDiagOf(mesh), enumerable: false, writable: true }); } catch (e) { /* computed again */ }
+    res.faces = out.map(function (g) {
+      if (!g.list) return g;
+      if (g.list.length === 1) return g.face;
+      // the plane is the largest piece's (the piece a healed corner tilted least)
+      var big = g.list.reduce(function (a, b) { return b.area > a.area ? b : a; }), area = 0, cen = [0, 0, 0], polys = [];
+      g.list.forEach(function (x) {
+        area += x.area;
+        if (x.centroid) for (var k = 0; k < 3; k++) cen[k] += x.centroid[k] * x.area;
+        for (var a = 0; a < x.polys.length; a++) polys.push(x.polys[a]);
+      });
+      var w = { normal: big.normal, w: big.w, start: g.face.start, count: g.face.count, centroid: area > 0 ? [cen[0] / area, cen[1] / area, cen[2] / area] : (g.face.centroid || [0, 0, 0]).slice(), area: area, polys: polys, body: g.face.body, pieces: g.list.length };
+      if (g.face.part != null) w.part = g.face.part;
+      return w;
+    });
+    return res;
+  }
+  // the mesh sheet-metal picks are read from: coplanarBody's planes, whole faces
+  function sheetMesh(body) { return wholeFaces(meshFromBody(coplanarBody(body))); }
+  // wholeEdges(edges, mesh) -> bodyEdges' list with every straight edge whole and on its line. The same healed vertex
+  // leaves a kink in the outline of the face beside it (6.9e-7 over 3.8 in), so the edge between two flat faces came
+  // in two or three pieces end to end, and a pick took the piece under it. Pieces between the same two flat faces
+  // (not smooth; every end within FACE_HEAL of both planes: chords of a round edge never are) that share an end are
+  // one edge (the first piece's fields; `pieces` counts them), and an end more than 1e-9 off either plane is moved
+  // onto the line where the two planes cross, so the flange starts on the sheet's own face. `edges` itself when
+  // nothing was joined or moved.
+  function wholeEdges(edges, mesh) {
+    if (!smWhole.edges || !edges || !edges.length || !mesh || !mesh.faces) return edges;
+    var F = mesh.faces, by = new Map(), out = null, i, HEAL = healOf(mesh);
+    function flatFace(fi) { var f = F[fi], p0 = f && f.polys && f.polys[0]; return !!p0 && !p0.surf; }
+    function off(fi, p) { var f = F[fi]; return Math.abs(f.normal[0] * p[0] + f.normal[1] * p[1] + f.normal[2] * p[2] - f.w); }
+    function onBoth(e, p) { return off(e.faces[0], p) <= HEAL && off(e.faces[1], p) <= HEAL; }
+    function straight(e) {
+      if (e.smooth || e.faces.length !== 2 || !flatFace(e.faces[0]) || !flatFace(e.faces[1])) return false;
+      if (Math.abs(dot(F[e.faces[0]].normal, F[e.faces[1]].normal)) > 0.9999) return false;
+      return onBoth(e, e.a) && onBoth(e, e.b);
+    }
+    var ok = new Array(edges.length);
+    for (i = 0; i < edges.length; i++) {
+      var e = edges[i];
+      if (!(ok[i] = straight(e))) continue;
+      var k = e.faces[0] < e.faces[1] ? e.faces[0] * 4194304 + e.faces[1] : e.faces[1] * 4194304 + e.faces[0], l = by.get(k);
+      if (l) l.push(i); else by.set(k, [i]);
+    }
+    // the point of the planes' crossing line near p (projected onto each plane in turn, four times: exact after one
+    // turn for square faces, within 1e-9 of the move for faces 60 degrees apart)
+    function onLine(e, p) {
+      var q = p.slice();
+      for (var r = 0; r < 4; r++) for (var s = 0; s < 2; s++) { var f = F[e.faces[s]], d = dot(f.normal, q) - f.w; q = sub(q, scale(f.normal, d / dot(f.normal, f.normal))); }
+      return q;
+    }
+    function fix(e, a, b, ka, kb, n) {
+      var moveA = Math.max(off(e.faces[0], a), off(e.faces[1], a)) > 1e-9, moveB = Math.max(off(e.faces[0], b), off(e.faces[1], b)) > 1e-9;
+      if (n < 2 && !moveA && !moveB) return e;
+      var g = {};
+      Object.keys(e).forEach(function (key) { g[key] = e[key]; });
+      g.a = moveA ? onLine(e, a) : a.slice(); g.b = moveB ? onLine(e, b) : b.slice(); g.ka = ka; g.kb = kb;
+      g.mid = scale(add(g.a, g.b), 0.5);
+      var d = sub(g.b, g.a);
+      g.len = len(d); g.dir = g.len > 0 ? scale(d, 1 / g.len) : e.dir;
+      if (n > 1) g.pieces = n;
+      return g;
+    }
+    var repl = {}, drop = {}, any = false;
+    by.forEach(function (list) {
+      var at = {}, used = {};
+      list.forEach(function (ei) { [edges[ei].ka, edges[ei].kb].forEach(function (key) { (at[key] || (at[key] = [])).push(ei); }); });
+      function nextAt(key, from) {
+        var l = at[key];
+        if (!l || l.length !== 2) return -1;
+        var o = l[0] === from ? l[1] : l[0];
+        return used[o] || edges[o].convex !== edges[from].convex ? -1 : o;
+      }
+      list.forEach(function (ei) {
+        if (used[ei]) return;
+        used[ei] = true;
+        var e0 = edges[ei], a = e0.a, ka = e0.ka, b = e0.b, kb = e0.kb, n = 1, cur = ei, nx;
+        while ((nx = nextAt(kb, cur)) >= 0) { used[nx] = true; var en = edges[nx], fw = en.ka === kb; b = fw ? en.b : en.a; kb = fw ? en.kb : en.ka; drop[nx] = true; cur = nx; n++; }
+        cur = ei;
+        while ((nx = nextAt(ka, cur)) >= 0) { used[nx] = true; var ep = edges[nx], bw = ep.kb === ka; a = bw ? ep.a : ep.b; ka = bw ? ep.ka : ep.kb; drop[nx] = true; cur = nx; n++; }
+        var g = fix(e0, a, b, ka, kb, n);
+        if (g !== e0) { repl[ei] = g; any = true; }
+      });
+    });
+    if (!any) return edges;
+    out = [];
+    for (i = 0; i < edges.length; i++) if (!drop[i]) out.push(repl[i] || edges[i]);
+    return out;
+  }
+  function sheetEdges(mesh) { return wholeEdges(bodyEdges(mesh), mesh); }
+  // cornerSpan(body, e, mesh) -> [t0, t1] | null: how far the straight corner under edge e runs, as distances from e.a
+  // along e.a -> e.b, read from the body's polygons and not from the mesh's faces: on each of the edge's two planes
+  // (the polygons of that plane and of the face's tag: body, part, Split Line) the polygon edges that lie on the
+  // edge's line with their polygon behind the other plane; the run of them that holds the middle of e, on both
+  // planes. An edge the mesh gave whole returns [0, e.len] within rounding; a longer span means e is a piece of its
+  // edge. null when the polygons do not answer (a curved neighbour, an edge of a B-rep face).
+  function cornerSpan(body, e, mesh) {
+    var polys = body && body.polygons, F = mesh && mesh.faces, tagOf = _.meshTagOf;
+    if (!polys || !F || !e || e.faces.length !== 2 || !(e.len > 0) || !tagOf) return null;
+    var a = e.a, d = norm(sub(e.b, e.a)), mid = e.len / 2, span = [-Infinity, Infinity], cosP = _.PLANE_COS || Math.cos(1e-3), HEAL = healOf(mesh);
+    for (var s = 0; s < 2; s++) {
+      var fc = F[e.faces[s]], ot = F[e.faces[1 - s]], p0 = fc && fc.polys && fc.polys[0];
+      if (!p0 || !ot || p0.surf || p0.face != null) return null;
+      var n = fc.normal, m = ot.normal, tag = tagOf(p0), iv = [];
+      for (var i = 0; i < polys.length; i++) {
+        var P = polys[i], pn = P.plane.normal;
+        if (pn.x * n[0] + pn.y * n[1] + pn.z * n[2] < cosP) continue;
+        var dw = pn.x * a[0] + pn.y * a[1] + pn.z * a[2] - P.plane.w;
+        if (dw > HEAL || dw < -HEAL || P.surf || tagOf(P) !== tag) continue;
+        var vs = P.vertices, nv = vs.length, ts = [], on = [], behind = true, j;
+        for (j = 0; j < nv; j++) {
+          var q = vs[j].pos, x = q.x - a[0], y = q.y - a[1], z = q.z - a[2], t = x * d[0] + y * d[1] + z * d[2];
+          var rx = x - d[0] * t, ry = y - d[1] * t, rz = z - d[2] * t;
+          ts.push(t); on.push(rx * rx + ry * ry + rz * rz <= HEAL * HEAL);
+          if (x * m[0] + y * m[1] + z * m[2] > HEAL) behind = false;
+        }
+        if (!behind) continue;
+        for (j = 0; j < nv; j++) { var j1 = j + 1 < nv ? j + 1 : 0; if (on[j] && on[j1] && Math.abs(ts[j1] - ts[j]) > 1e-9) iv.push(ts[j] < ts[j1] ? [ts[j], ts[j1]] : [ts[j1], ts[j]]); }
+      }
+      if (!iv.length) return null;
+      // the run that holds the middle of the edge: grown until no interval touches it
+      var lo = mid, hi = mid, grew = true, seen = false, used = new Array(iv.length);
+      while (grew) {
+        grew = false;
+        for (i = 0; i < iv.length; i++) {
+          if (used[i] || iv[i][1] < lo - 1e-6 || iv[i][0] > hi + 1e-6) continue;
+          used[i] = true; seen = true; grew = true;
+          if (iv[i][0] < lo) lo = iv[i][0];
+          if (iv[i][1] > hi) hi = iv[i][1];
+        }
+      }
+      if (!seen) return null;
+      span = [Math.max(span[0], lo), Math.min(span[1], hi)];
+    }
+    return span[1] > span[0] ? span : null;
+  }
+  // the picked edge against its corner: a piece of a longer straight edge is made whole (smWhole.corner) or, with the
+  // switch off, comes back marked `narrow` = the corner's length (flangeLayout puts it on the record)
+  function cornerEdge(body, e, mesh) {
+    var sp = cornerSpan(body, e, mesh), tol = healOf(mesh) + 1e-6 * e.len;
+    if (!sp || (sp[0] > -tol && sp[1] < e.len + tol)) return e;
+    var g = {}, d = norm(sub(e.b, e.a)), t0 = Math.min(sp[0], 0), t1 = Math.max(sp[1], e.len);
+    Object.keys(e).forEach(function (k) { g[k] = e[k]; });
+    if (!smWhole.corner) { g.narrow = t1 - t0; return g; }
+    g.a = add(e.a, scale(d, t0)); g.b = add(e.a, scale(d, t1));
+    g.ka = _.ekey ? _.ekey(g.a) : e.ka; g.kb = _.ekey ? _.ekey(g.b) : e.kb;
+    g.mid = scale(add(g.a, g.b), 0.5); g.len = t1 - t0; g.dir = d; g.spanned = e.len;
+    return g;
+  }
+  K.wholeFaces = wholeFaces; K.wholeEdges = wholeEdges; K.cornerSpan = cornerSpan;
   // ---- end r12/inchflange12
 
   // Edge flange: bend (inner radius R, thickness T, sweep angle) plus a flat wall of length L, swept along each
@@ -390,6 +649,8 @@
     var mesh = picked.mesh, edges = picked.edges, cornerNear = picked.near ? false : null;   // cornerNear: see endEdges
     var selected = resolveEdges((f.edges || []).map(function (e) { return { at: e.at, chain: false }; }), edges, EDGE_PICK_TOL * T);
     if (!selected.length) throw new Error('No edge selected for the flange.');
+    // lane flatstep (rfRJ): a flange is as long as the edge it is put on: the pick against the sheet's corner itself
+    selected = selected.map(function (e) { return cornerEdge(ctx.body, e, mesh); });
     // lane sweptflange-2: a chord of a curved edge (the round side of a Swept Flange along an arc, a rolled part) is no
     // flange edge: a face beside it is curved across it (SolidWorks takes linear edges only)
     selected.forEach(function (e) {
@@ -644,7 +905,7 @@
           // (the first stage's sin θ, turned), on the bend's own facets (lane mitreplane, rfKC: wrapRegion's zones, so every
           // corner of the end lies on both cylinders and the STEP writer writes the bend whole; rfIZ's 12 chords put most of
           // them inside facets); an edge flange's end runs straight in (angle, t)
-          if (f.swJoin) for (var kc = 1, nz = Math.max(4, Math.round(8 * A / (Math.PI / 2))); kc < nz; kc++) { var thc = A * kc / nz; tl.push([sBA * kc / nz, tB + (tW - tB) * (1 - Math.cos(thc)) / (1 - Math.cos(A))]); }
+          if (f.swJoin) for (var kc = 1, nz = bendSegs(A, R, T); kc < nz; kc++) { var thc = A * kc / nz; tl.push([sBA * kc / nz, tB + (tW - tB) * (1 - Math.cos(thc)) / (1 - Math.cos(A))]); }
           tl.push([sBA, tW], [sBA, tOut], [-ov, tOut]);
           part.tapers.push(signedArea(tl) < 0 ? tl.reverse() : tl);
           if ((tEnd - tB) * dir > 1e-12) part.tails.push({ t0: Math.min(tB, tEnd), t1: Math.max(tB, tEnd) });
@@ -667,7 +928,7 @@
           if (!en.square) return;
           var dir = -dot(en.dIn, ed.plane.n), tB = en.t + dir * en.square.base, tW = en.t + dir * en.square.ext;
           if (!((tW - tB) * dir > 1e-9)) return;   // the gap took the wall end back past the base's corner: nothing to taper
-          part.tapers.push(miterTaper(mBA, tB, tW, ov, Math.max(4, Math.round(8 * A / (Math.PI / 2)))));
+          part.tapers.push(miterTaper(mBA, tB, tW, ov, bendSegs(A, R, T)));
           part.tails.push({ t0: Math.min(tB, tW), t1: Math.max(tB, tW) });
         });
       }
@@ -794,6 +1055,8 @@
       if (hemType === 'rolled' && R - (R + T) * Math.cos(A) < 0 && A > 1.5 * Math.PI) rec.curlBack = Math.sqrt((R + T) * (R + T) - R * R);
       // lane flangeprofile: a wall from a profile (the flat unfolds the wall's faces; L is its highest point)
       if (wallProf) rec.profiled = { ua: wallProf.ua, ub: wallProf.ub, area: wallProf.area };
+      // lane flatstep (rfRJ): the bend sits on a piece of a longer straight edge (cornerEdge, K.smWhole.corner off)
+      if (e.narrow) rec.narrow = e.narrow;
       info.push(rec);
     });
     // lane smtrim: the side bends this flange cut back ride on its first record; flatPattern shortens those strips
@@ -1323,7 +1586,7 @@
   // a solid (OpenCascade sews them).
   function wrapCut(loops, sec, BA, plane, opts) {
     opts = opts || {};
-    var T = sec.T, segs = opts.segs || Math.max(4, Math.round(8 * sec.A / (Math.PI / 2))), eps = Math.min(0.01 * T, 0.5 * sec.R), tris = [];
+    var T = sec.T, segs = opts.segs || bendSegs(sec.A, sec.R, sec.T), eps = Math.min(0.01 * T, 0.5 * sec.R), tris = [];
     loops.forEach(function (l0) {
       var l = opts.grow ? growLoop(l0, opts.grow, T) : l0;
       if (signedArea(l) < 0) l = l.slice().reverse();
@@ -1348,7 +1611,7 @@
   // radial planes there) and the band's sides (t = t0, t1). Every point is made once and reused, so the solid is closed.
   function wrapRegion(loops, sec, BA, plane, t0, t1, opts) {
     opts = opts || {};
-    var T = sec.T, segs = opts.segs || Math.max(4, Math.round(8 * sec.A / (Math.PI / 2))), map = bendZoneMap(sec, BA, segs), Z = map.zones;
+    var T = sec.T, segs = opts.segs || bendSegs(sec.A, sec.R, sec.T), map = bendZoneMap(sec, BA, segs), Z = map.zones;
     var tolS = 1e-9 * Math.max(T, BA), tolT = 1e-9 * Math.max(1, t1 - t0);
     var axO = add(plane.origin, scale(plane.y, sec.R)), axD = plane.n.slice();   // lane FX: the bend's axis (bendZoneMap: centre [0, R])
     var cylIn = sec.R > 0 ? { s: { t: 'cyl', o: axO, d: axD, r: sec.R } } : null, cylOut = { s: { t: 'cyl', o: axO.slice(), d: axD.slice(), r: sec.R + T } };
@@ -2108,8 +2371,8 @@
     var position = f.position || 'inside';
     if (MITER_FLANGE_POSITIONS.indexOf(position) < 0) throw new Error('Unknown miter flange position "' + position + '" (inside, outside or bendOutside).');
     var prof = miterProfile(f, model, ctx), plane = prof.plane, nS = norm(cross(plane.x, plane.y));
-    var mesh = meshFromBody(coplanarBody(ctx.body));
-    var sharp = bodyEdges(mesh).filter(function (e) { return !e.smooth && e.faces.length === 2 && e.convex; });
+    var mesh = sheetMesh(ctx.body);
+    var sharp = sheetEdges(mesh).filter(function (e) { return !e.smooth && e.faces.length === 2 && e.convex; });
     var P0 = to3D(plane, prof.pts[0][0], prof.pts[0][1]), Pn = to3D(plane, prof.pts[prof.pts.length - 1][0], prof.pts[prof.pts.length - 1][1]), best = null;
     sharp.forEach(function (e) {
       if (Math.abs(dot(norm(sub(e.b, e.a)), nS)) < 0.999) return;
@@ -2491,6 +2754,7 @@
   // flatOptions.merge: '2d' (default) or 'csg' (the old merge, for comparison); FLAT_WELD: mergeFlatRegions' W, the
   // weld distance faceOutline uses for the same near-coincident corners
   var flatOptions = { merge: '2d' }, FLAT_WELD = 1e-4;
+  var CUT_ACROSS = { rel: 0.2, abs: 0.05, len: 0.25 };   // lane flatstep (rfRJ, review 6): see flatBendCheck
   function mergeFlatRegions(regions, notches, W) {
     // lane panelperf (rfOE): the grid is a Map keyed by one number per cell (ix, iy within ±2^25: any blank under
     // 3 000 units; the text key 'ix,iy' it had beyond that): nine strings were built per point, a quarter of the flat
@@ -2949,6 +3213,152 @@
   K.faceCorners = faceCorners;
   // ---- end rfRH corners
 
+  // ---- lane flatstep (rfRJ, review 4): a bend that ends a hair off the sheet's face ------------------------------------
+  // A bend is built, recorded and flattened with the radius and the angle asked, always. Where the flange ANGLE itself
+  // puts the bend's last outer vertex a hair off the plane of the sheet's own face (cos A = R / (R + T): 56.25 degrees
+  // at R = 1.25 T, 53.13 at 1.5 T, 48.19 at 2 T, 36.87 at 4 T, 70.53 at 0.5 T, a hair beside 60 at R = T) that vertex
+  // cannot go to another chord (the wall starts on it; an INTERIOR vertex can: bendSegs), so the union may heal the
+  // sheet's corners by a few 1e-7 and leave a crack as narrow along the start of a bend: an open solid, and nothing
+  // said it. (Three reviews tried drawing such a bend with another radius: it reached the blank, a Miter Flange's
+  // corner and a Jog's length, and was taken out.) The readers (wholeFaces, wholeEdges, cornerSpan) keep the next
+  // flange and the flat whole on such a part; the flat SAYS when the solid is open (flatBendCheck).
+  // hairOff(A, R, T) -> that distance when the bend is such a one (up to four times bendSegs' band, so the check is
+  // asked a little more often than it finds anything), else 0.
+  function hairOff(A, R, T) {
+    var c = Math.cos(A), off = Math.abs(R - (R + T) * c);
+    return T > 0 && R > 0 && c > 0.05 && c < 0.995 && off > 1e-12 && off < 8e-4 / smScale(T) ? off : 0;
+  }
+  // meshOpenEdges(mesh) -> K.meshQuality(mesh).openEdges, the same count by the same rule (vertices welded within
+  // 1e-9 of the size, every directed edge cancelled by its opposite, what is left cancelled against antiparallel
+  // collinear edges by parameter range: T-junctions; a piece longer than ten times the weld is open), for a caller
+  // inside flatPattern: meshQuality tries every pair of left-over edges (25 s on a panel of 120 holes, whose
+  // T-junctions leave 20 000), this one only the pairs that run the same way and whose boxes overlap (two sorts and a
+  // sweep), and its weld looks a point up by its own coordinates before its 27 cells.
+  function meshOpenEdges(mesh) {
+    var P = mesh && (mesh.positions64 || mesh.positions), nT = P ? Math.floor(P.length / 9) : 0, i, k;
+    if (!nT) return 0;
+    var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (i = 0; i < P.length; i += 3) for (k = 0; k < 3; k++) { if (P[i + k] < mn[k]) mn[k] = P[i + k]; if (P[i + k] > mx[k]) mx[k] = P[i + k]; }
+    var tol = Math.max(Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) * 1e-9, 1e-12);
+    // weld (meshQuality's: a vertex joins the first kept vertex within tol in its 27 cells; kept vertices are more than
+    // tol apart, so a point equal to a kept one joins that one). Cells are found by a hash of their three numbers;
+    // a kept vertex remembers its cell, so one of another cell under the same hash is passed over.
+    var vx = [], vy = [], vz = [], vc = [], ids = new Int32Array(nT * 3), exact = new Map(), cells = new Map();
+    var f64 = new Float64Array(3), u32 = new Uint32Array(f64.buffer);
+    function cellKey(cx, cy, cz) { return (Math.imul(cx | 0, 73856093) ^ Math.imul(cy | 0, 19349663) ^ Math.imul(cz | 0, 83492791)) | 0; }
+    for (i = 0; i < nT * 3; i++) {
+      var x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2], found = -1;
+      // the kept vertex with these very coordinates, by a hash of their bits
+      f64[0] = x; f64[1] = y; f64[2] = z;
+      var ek = (Math.imul(u32[0], 73856093) ^ Math.imul(u32[1], 19349663) ^ Math.imul(u32[2], 83492791) ^ Math.imul(u32[3], 2971215073) ^ Math.imul(u32[4], 433494437) ^ Math.imul(u32[5], 28657)) | 0, same = exact.get(ek);
+      if (same) for (var sq = 0; sq < same.length; sq++) { var sv = same[sq]; if (vx[sv] === x && vy[sv] === y && vz[sv] === z) { found = sv; break; } }
+      if (found < 0) {
+        var cx = Math.floor(x / tol), cy = Math.floor(y / tol), cz = Math.floor(z / tol);
+        for (var dx = -1; dx <= 1 && found < 0; dx++) for (var dy = -1; dy <= 1 && found < 0; dy++) for (var dz = -1; dz <= 1 && found < 0; dz++) {
+          var list = cells.get(cellKey(cx + dx, cy + dy, cz + dz));
+          if (!list) continue;
+          for (var m = 0; m < list.length; m++) {
+            var v = list[m];
+            if (vc[3 * v] !== cx + dx || vc[3 * v + 1] !== cy + dy || vc[3 * v + 2] !== cz + dz) continue;
+            if (Math.abs(vx[v] - x) <= tol && Math.abs(vy[v] - y) <= tol && Math.abs(vz[v] - z) <= tol) { found = v; break; }
+          }
+        }
+        if (found < 0) {
+          found = vx.length; vx.push(x); vy.push(y); vz.push(z); vc.push(cx, cy, cz);
+          var ck = cellKey(cx, cy, cz), l0 = cells.get(ck);
+          if (l0) l0.push(found); else cells.set(ck, [found]);
+          if (same) same.push(found); else exact.set(ek, [found]);
+        }
+      }
+      ids[i] = found;
+    }
+    exact = null; cells = null;
+    // directed edges against their opposites
+    var nV = vx.length, dir = new Map(), und = [], t, key;
+    for (t = 0; t < nT; t++) for (k = 0; k < 3; k++) {
+      var ia = ids[t * 3 + k], ib = ids[t * 3 + (k + 1) % 3];
+      if (ia === ib) continue;
+      key = ia * nV + ib;
+      var had = dir.get(key);
+      if (had === undefined && !dir.has(ib * nV + ia)) und.push(ia < ib ? ia : ib, ia < ib ? ib : ia);   // (meshQuality's order: each pair where it first appears)
+      dir.set(key, (had || 0) + 1);
+    }
+    var rest = [];
+    function left(a, b, count) {
+      for (var q = 0; q < count; q++) {
+        var A3 = [vx[a], vy[a], vz[a]], d = [vx[b] - vx[a], vy[b] - vy[a], vz[b] - vz[a]], L = len(d);
+        rest.push({ n: rest.length, a: A3, u: scale(d, 1 / L), L: L, pieces: [[0, L]],
+          lo: [Math.min(vx[a], vx[b]) - tol, Math.min(vy[a], vy[b]) - tol, Math.min(vz[a], vz[b]) - tol], hi: [Math.max(vx[a], vx[b]) + tol, Math.max(vy[a], vy[b]) + tol, Math.max(vz[a], vz[b]) + tol] });
+      }
+    }
+    for (i = 0; i < und.length; i += 2) {
+      var f = dir.get(und[i] * nV + und[i + 1]) || 0, r = dir.get(und[i + 1] * nV + und[i]) || 0;
+      left(und[i], und[i + 1], f - r);
+      left(und[i + 1], und[i], r - f);
+    }
+    dir = null; und = null;
+    if (!rest.length) return 0;
+    function cutOut(e, t0, t1) {
+      var out = [];
+      for (var q = 0; q < e.pieces.length; q++) {
+        var pc = e.pieces[q];
+        if (t1 <= pc[0] || t0 >= pc[1]) { out.push(pc); continue; }
+        if (t0 > pc[0]) out.push([pc[0], t0]);
+        if (t1 < pc[1]) out.push([t1, pc[1]]);
+      }
+      e.pieces = out;
+    }
+    function offLine(e, p) { var w = sub(p, e.a), sd = dot(w, e.u); return len(sub(w, scale(e.u, sd))); }
+    // only edges that run the same way can pair (within 4.5e-5 rad: the dot test below), so the edges are sorted by a
+    // number made from their direction that is the same for u and -u and moves at most 6.9 times as far as the
+    // direction does (a run: neighbours within 4e-4). Inside a run two edges that pair lie along one line, so their
+    // shadows on ANY direction overlap (within tol): the run is sorted by the shadow on p1, a direction square to the
+    // run's own (the shadow of an edge is then a point, and parallel lines in one face are apart), swept, and the
+    // shadow on p2, square to both, tells the lines of the sheet's two faces apart. Every pair meshQuality's two
+    // loops would cut is met, and only its own tests decide.
+    for (i = 0; i < rest.length; i++) { var w = rest[i].u; rest[i].s = 0.917 * w[0] * w[0] + 0.283 * w[1] * w[1] - 0.541 * w[2] * w[2] + 0.729 * w[0] * w[1] - 0.357 * w[1] * w[2] + 0.613 * w[2] * w[0]; }
+    rest.sort(function (p, q) { return p.s - q.s; });
+    function sweep(run) {
+      var d = run[0].u, m = Math.abs(d[0]) <= Math.abs(d[1]) && Math.abs(d[0]) <= Math.abs(d[2]) ? 0 : (Math.abs(d[1]) <= Math.abs(d[2]) ? 1 : 2);
+      var p1 = norm(cross(d, m === 0 ? [1, 0, 0] : (m === 1 ? [0, 1, 0] : [0, 0, 1]))), p2 = cross(d, p1), i, j;
+      for (i = 0; i < run.length; i++) {
+        var r = run[i], A = r.a, B = add(r.a, scale(r.u, r.L)), x0 = dot(A, p1), x1 = dot(B, p1), y0 = dot(A, p2), y1 = dot(B, p2);
+        r.q = [Math.min(x0, x1) - tol, Math.max(x0, x1) + tol, Math.min(y0, y1) - tol, Math.max(y0, y1) + tol];
+      }
+      run.sort(function (p, q) { return p.q[0] - q.q[0]; });
+      for (i = 0; i < run.length; i++) {
+        var ei = run[i], top = ei.q[1];
+        for (j = i + 1; j < run.length; j++) {
+          var gj = run[j];
+          if (gj.q[0] > top) break;
+          if (gj.q[2] > ei.q[3] || gj.q[3] < ei.q[2]) continue;
+          if (gj.lo[0] > ei.hi[0] || gj.hi[0] < ei.lo[0] || gj.lo[1] > ei.hi[1] || gj.hi[1] < ei.lo[1] || gj.lo[2] > ei.hi[2] || gj.hi[2] < ei.lo[2]) continue;
+          var e = ei.n < gj.n ? ei : gj, g = e === ei ? gj : ei;   // (meshQuality tests the later edge's ends against the earlier one's line)
+          if (dot(e.u, g.u) > -1 + 1e-9) continue;
+          var gb = add(g.a, scale(g.u, g.L));
+          if (e.L >= g.L ? (offLine(e, g.a) > tol || offLine(e, gb) > tol) : (offLine(g, e.a) > tol || offLine(g, add(e.a, scale(e.u, e.L))) > tol)) continue;
+          var s0 = dot(sub(gb, e.a), e.u), s1 = dot(sub(g.a, e.a), e.u);   // g runs backwards along e
+          var t0 = Math.max(0, s0), t1 = Math.min(e.L, s1);
+          if (t1 - t0 <= tol) continue;
+          cutOut(e, t0, t1);
+          cutOut(g, dot(sub(add(e.a, scale(e.u, t1)), g.a), g.u), dot(sub(add(e.a, scale(e.u, t0)), g.a), g.u));
+        }
+      }
+    }
+    for (i = 1, k = 0; i <= rest.length; i++) if (i === rest.length || rest[i].s - rest[i - 1].s > 4e-4) { if (i - k > 1) sweep(rest.slice(k, i)); k = i; }
+    var open = 0;
+    for (i = 0; i < rest.length; i++) for (k = 0; k < rest[i].pieces.length; k++) if (rest[i].pieces[k][1] - rest[i].pieces[k][0] > tol * 10) open++;
+    return open;
+  }
+  // (the flat of one mesh is asked again and again: the drawing's flat view, the cut list, the DXF)
+  var hairOpen = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function meshOpenCount(mesh) {
+    var c = hairOpen && mesh && typeof mesh === 'object' ? hairOpen.get(mesh) : undefined;
+    if (c === undefined) { c = meshOpenEdges(mesh); if (hairOpen && mesh && typeof mesh === 'object') hairOpen.set(mesh, c); }
+    return c;
+  }
+  K.smHair = { off: hairOff, openEdges: meshOpenEdges };
+
   // lane RB: the flat of a part made from an imported solid (an 'import' feature: a customer's STEP) says so,
   // `fitCurves: true`, and exportDXFFlat then fits its free-form edges with lines and arcs (arcFit) by default; a part
   // drawn in Anvil keeps its DXF as before unless the caller asks for arcFit
@@ -3052,6 +3462,8 @@
       if (ab) best = ab;
       return !!ab;
     });
+    var bendChecks = [];   // lane flatstep (rfRJ)
+    var bendCuts = [];   // lane flatstep (rfRJ, review 6): the cuts across each bend, measured (bendSurfaceNotches)
     var regions = [], bends = [], usedFaces = {}, usedFlanges = {}, notches = [], footMaps = [], ibFormCacheF = null, ibFormMarks = [], ibFormExtra = 0;   // (lane NQ: forms of an Insert Bends part)   // (lane NM: footMaps, Normal Cut traces across bends)
     // length of the overlap of segment A–B with segment a–b when the two are collinear (both A and B within 1e-3 of
     // the line a–b), else 0
@@ -3160,12 +3572,48 @@
       // and faceOutline lost a whole piece of a facet next to a zero-area polygon a Normal Cut leaves at the hole's
       // rim: the last facet of a 16 ga bend read as cut from end to end, the mid-thickness test then threw the gap
       // away and the strip kept its metal across the hole)
-      var covered = [];
+      // lane flatstep (rfRJ, review 5): the unroll is by ANGLE, and the angle is not linear along a facet's chord: a
+      // vertex that lies in the middle of another polygon's straight edge (a T-junction, which every cut leaves on the
+      // rim of its hole: the next polygon's edge runs on through the rim vertex) is unrolled up to 6e-4 of the facet's
+      // width off the straight line between that edge's unrolled ends. Under the merge's weld (1e-4) the two were made
+      // one; on a facet over about 0.15 wide (any millimetre part: T 4, R 5 has facets 1.2 mm wide, the vertex 1.5e-4
+      // off; an inch bend of R .5 and more) a sliver of "gap" stayed between the polygons, ran from the hole along the
+      // edge (a spike 6 mm long) and made the hole's loop cross itself: its middle point then fell in metal or in air
+      // by chance, and a through hole across the bend was dropped from the flat with nothing said (main had the same
+      // loops and the other luck). So every polygon's unrolled loop takes the unrolled image of each vertex of the
+      // surface that lies on one of its edges in 3D (within the weld): neighbours then share the very same points,
+      // whatever the facet's width, and nothing changes where the weld joined them already.
+      var covered = [], items = [], vs = [];
       pieces.forEach(function (pc) {
         pc.polys.forEach(function (p) {
-          var m = p.vertices.map(function (v) { var q = polar([v.pos.x, v.pos.y, v.pos.z]); return [BA * q.th / A, q.tau]; });
-          if (Math.abs(signedArea(m)) > 1e-12) covered.push(signedArea(m) < 0 ? m.reverse() : m);
+          var V = p.vertices.map(function (v) { return [v.pos.x, v.pos.y, v.pos.z]; });
+          var Q = V.map(function (P) { var q = polar(P); return { P: P, m: [BA * q.th / A, q.tau], tau: q.tau }; });
+          if (!(Math.abs(signedArea(Q.map(function (x) { return x.m; }))) > 1e-12)) return;
+          items.push(Q);
+          Q.forEach(function (x) { vs.push(x); });
         });
+      });
+      vs.sort(function (p, q) { return p.tau - q.tau; });
+      var vTau = vs.map(function (x) { return x.tau; }), tj = FLAT_WELD;
+      function vFrom(t) { var lo = 0, hi = vTau.length; while (lo < hi) { var md = (lo + hi) >> 1; if (vTau[md] < t) lo = md + 1; else hi = md; } return lo; }
+      items.forEach(function (Q) {
+        var m = [];
+        for (var i = 0; i < Q.length; i++) {
+          var a = Q[i], b = Q[(i + 1) % Q.length], d = sub(b.P, a.P), L = Math.hypot(d[0], d[1], d[2]), on = [];
+          m.push(a.m);
+          if (!(L > 2 * tj)) continue;
+          for (var k = vFrom(Math.min(a.tau, b.tau) - tj); k < vs.length && vTau[k] <= Math.max(a.tau, b.tau) + tj; k++) {
+            var x = vs[k];
+            if (x === a || x === b) continue;
+            var w = sub(x.P, a.P), t = dot(w, d) / L;
+            if (!(t > tj && t < L - tj)) continue;
+            var off = sub(w, scale(d, t / L));
+            if (Math.hypot(off[0], off[1], off[2]) <= tj) on.push({ t: t, m: x.m });
+          }
+          on.sort(function (p, q) { return p.t - q.t; });
+          for (var j = 0; j < on.length; j++) if (!j || on[j].t - on[j - 1].t > tj) m.push(on[j].m);
+        }
+        covered.push(signedArea(m) < 0 ? m.reverse() : m);
       });
       if (!covered.length) return [];
       return mergeFlatRegions([[band]], covered, FLAT_WELD) || [];
@@ -3227,28 +3675,67 @@
         });
       }
       corner = corner.map(function (c, kk) { return c && reliefAt(kk); });
-      function keep(l) {
+      // (review 6) a gap that may be a cut made after the bend -> its middle point, else null (keep's tests before the probe)
+      function cutGap(l) {
         // lane MJ: a clockwise loop is a hole of the gaps, an island of surface inside one, never a notch (a facet of the
         // other bend at a closed corner that reads as this surface, standing in the gap past this bend's slanted end: with
         // a Corner Relief the gap round it went as the corner's and the island was cut from the blank, a 5e-6 in² sliver)
-        if (signedArea(l) < 0) return false;
+        if (signedArea(l) < 0) return null;
         var q = loopInteriorPoint(l);
-        if (!q || cutouts.some(function (cl) { return pointInPoly(q, cl); })) return false;
-        if (l.some(function (p) { return (p[1] < 1e-6 && corner[0]) || (p[1] > len - 1e-6 && corner[1]); })) return false;
-        var th = A * q[0] / BA, rm = fi.R + fi.T / 2;
-        return !inBody(add(add(add(C, scale(fi.o, rm * Math.sin(th))), scale(fi.u, -rm * Math.cos(th))), scale(dir, q[1] - tC)));
+        if (!q || cutouts.some(function (cl) { return pointInPoly(q, cl); })) return null;
+        if (l.some(function (p) { return (p[1] < 1e-6 && corner[0]) || (p[1] > len - 1e-6 && corner[1]); })) return null;
+        return q;
       }
+      function airAt(r, q) { var th = A * q[0] / BA; return !inBody(add(add(add(C, scale(fi.o, r * Math.sin(th))), scale(fi.u, -r * Math.cos(th))), scale(dir, q[1] - tC))); }
+      var qT = gapsT.map(cutGap), qO = gapsO.map(cutGap);
+      function keep(q) { return !!q && airAt(fi.R + fi.T / 2, q); }
       // (CW2) the tracked surface's gaps first; the other surface adds only gaps the tracked one has nothing of (a cut
       // that crosses that surface alone: a bite into an up-bend below the top). Where both are cut (a Normal Cut) the
       // tracked footprint is the hole: on Anvil's faceted bend the far surface's hole steps at every facet (each
       // facet's prism goes along its own normal), and the union drew those steps into the flat (~90 points, a
       // stair along both sides of the strip)
-      var keptT = gapsT.filter(keep);
-      var loops = keptT.concat(gapsO.filter(function (l) {
-        if (!keep(l)) return false;
-        var q = loopInteriorPoint(l);
+      var keptT = gapsT.filter(function (l, i) { return keep(qT[i]); });
+      var loops = keptT.concat(gapsO.filter(function (l, i) {
+        var q = qO[i];
+        if (!keep(q)) return false;
         return !keptT.some(function (t) { return (q && pointInPoly(q, t)) || l.filter(function (p) { return pointInPoly(p, t); }).length * 2 > l.length; });
       })), out = loops.slice();
+      // lane flatstep (rfRJ, review 6): what a cut across this bend opens on each surface of the bend, against what the
+      // flat draws. The hole drawn is one surface's outline (above); the true one is the outline at mid-thickness, which
+      // is not built. Where a cut is not normal to the sheet all along (a hole straight down across the bend, a
+      // counterbore, a pocket from one side) the two surfaces' openings differ and the drawn hole can be far from the
+      // metal the cut took, or missing (a gap is kept or dropped whole by one mid-thickness point). Nothing is guessed
+      // here: the openings are measured (unrolled like the hole itself, so a Normal Cut's are alike) and flatBendCheck
+      // says it when they disagree (out.cuts: one record per cut, cuts grouped by the stretch of the bend they span).
+      // An opening is a gap of a surface with air just under it (0.1 T into the sheet): a surface merely covered (a
+      // neighbour's bend, a boss standing on the bend) has the sheet's own metal there and is no opening. Each cut
+      // carries the three areas and the box of each ([s from, to, along the bend from, to]).
+      var inR = fi.R, outR = fi.R + fi.T, tIn = Math.abs(Rt - inR) <= Math.abs(Rt - outR), marks = [];
+      function mark(l, kind) {
+        var lo = Infinity, hi = -Infinity, s0 = Infinity, s1 = -Infinity;
+        l.forEach(function (p) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); s0 = Math.min(s0, p[0]); s1 = Math.max(s1, p[0]); });
+        marks.push({ lo: lo, hi: hi, s0: s0, s1: s1, kind: kind, a: Math.abs(signedArea(l)) });
+      }
+      function openings(gaps, qs, Rs, kind) {
+        var under = Rs + (Math.abs(Rs - inR) <= Math.abs(Rs - outR) ? 0.1 : -0.1) * fi.T;
+        gaps.forEach(function (l, i) { if (qs[i] && airAt(under, qs[i])) mark(l, kind); });
+      }
+      openings(gapsT, qT, Rt, tIn ? 'inside' : 'outside');
+      openings(gapsO, qO, Ro, tIn ? 'outside' : 'inside');
+      if (marks.length) {
+        loops.forEach(function (l) { mark(l, 'flat'); });
+        marks.sort(function (p, q) { return p.lo - q.lo; });
+        var cuts = [], cur = null;
+        marks.forEach(function (mk) {
+          if (!cur || mk.lo > cur.hi) { cur = { lo: mk.lo, hi: mk.hi, inside: 0, outside: 0, flat: 0, box: {} }; cuts.push(cur); }
+          cur.hi = Math.max(cur.hi, mk.hi);
+          cur[mk.kind] += mk.a;
+          // (the box of each kind: [s from, s to, along the bend from, to])
+          var bx = cur.box[mk.kind];
+          cur.box[mk.kind] = bx ? [Math.min(bx[0], mk.s0), Math.max(bx[1], mk.s1), Math.min(bx[2], mk.lo), Math.max(bx[3], mk.hi)] : [mk.s0, mk.s1, mk.lo, mk.hi];
+        });
+        out.cuts = cuts;
+      }
       // a notch along the band's edge s = at is bridged `push` past it (to −eps / BA + eps) so it meets the hole in the
       // base or the wall; the bridge's far corners continue the hole's own rims, so the rim points stay exact
       function bridge(l, at, push) {
@@ -3417,6 +3904,9 @@
           // lane NQ: an Insert Bends rounded bend whose end is not square (a mitred / Closed Corner / Rip corner read from
           // a file): the end as the solid has it on the tracked surface, straight from its base-side to its wall-side point
           var ie = fi.ibEnds && fi.ibEnds[kk];
+          // (lane flatstep, rfRJ) an end read from a file that is not square in the solid (a mitre's, a Closed Corner's, a
+          // rip's), also where the flat squares it (a mitre pair: ibMitre): its line ends on the mitre, flatBendCheck does not ask
+          if (ie || (fi.ibMitre && fi.ibMitre[kk])) r.asRead = true;
           // a bend cut by a plane across it (a Miter Flange's corner: its end a sine): the file does not say how the CAD
           // that drew it flattens that corner (square at the bend's reach, as Anvil's own Miter Flange, or along the slant),
           // so the shop is told; drawn square where the neighbour is mitred too (ibEnds.mitre), else along the slant
@@ -3524,10 +4014,14 @@
         // (BW) a hole cut AFTER the bend (a Normal Cut from a sheet face, a cut through a wall and its bend) left the
         // strip above a full rectangle: the flat kept metal the part does not have. What the bend's own surface lacks
         // is cut from the blank too (bendSurfaceNotches).
-        if (fi.kind === 'edge' && !eA.mitred && !eB.mitred && fi.L > 1e-9) bendSurfaceNotches(fi, Rt, BA, eps).forEach(function (nt) {
-          var m = nt.map(function (p) { return corner(eA, p[0], -p[1]); });
-          notches.push(signedArea(m) < 0 ? m.reverse() : m);
-        });
+        if (fi.kind === 'edge' && !eA.mitred && !eB.mitred && fi.L > 1e-9) {
+          var bsn = bendSurfaceNotches(fi, Rt, BA, eps);
+          bsn.forEach(function (nt) {
+            var m = nt.map(function (p) { return corner(eA, p[0], -p[1]); });
+            notches.push(signedArea(m) < 0 ? m.reverse() : m);
+          });
+          if (bsn.cuts) bendCuts.push({ k: k, fi: fi, cuts: bsn.cuts });   // (review 6: flatBendCheck)
+        }
         // bend line: mid-strip, reaching the mitre line at a mitred end
         function midT(r) { return r.curve ? r.t0 + r.curve.k * Math.sin(r.curve.A / 2) : (r.t0 + r.ext) / 2; }   // (lane flatopts)
         var bend = { a: addT[0] < 0 && !eA.mitred ? corner(eA, BA / 2, -addT[0]) : corner(eA, BA / 2, midT(eA)),
@@ -3540,6 +4034,9 @@
         // of the flat (flatOrient) with the bend line; exportDXFFlat's reliefLayer reads them back
         if (relPolys.length) bend.reliefs = relPolys.map(function (nt) { return bendLocal(bend, nt); });
         bends.push(bend);
+        // lane flatstep (rfRJ): the bend line as laid, for flatBendCheck: its ends as distances from end a along the bend
+        bendChecks.push({ bend: bend, fi: fi, k: k, a0: bend.a.slice(), b0: bend.b.slice(), t: [addT[0] < 0 && !eA.mitred ? addT[0] : 0, addT[1] > Math.hypot(B2[0] - A2[0], B2[1] - A2[1]) && !eB.mitred ? addT[1] : Math.hypot(B2[0] - A2[0], B2[1] - A2[1])],
+          square: [eA, eB].map(function (r) { return !r.mitred && !r.tapered && !r.curve && !r.t0 && !r.ext && !r.asRead; }) });
         if (trace && stripIdx >= 0) trace.strips[stripIdx].bend = bend;   // lane DB2
         var Pmid = add(add(fi.origin, scale(fi.o, Rt * sA)), scale(fi.u, fi.R - Rt * cA));
         var wn = trackedInner ? add(scale(fi.o, -sA), scale(fi.u, cA)) : add(scale(fi.o, sA), scale(fi.u, -cA));
@@ -3673,6 +4170,129 @@
       var C = enclosingCircle(l); return C ? snapFlatCircle(l, flatCircleTol(model.units, C.r)) : l;
     });
     if (!trace) bends.forEach(function (bd) { trimBendToMetal(bd, loops); });   // lane smflange (rfQB)
+    if (!trace) flatBendCheck();
+    // lane flatstep (rfRJ): a bend line shorter than its bend is a part bent wrong at the brake, so the flat says so.
+    //   - a bend the unfold never reached (its face was not found from the fixed face) while the part still has it: no
+    //     bend line at all. A flange a later cut removed whole is not in the part: nothing to say;
+    //   - a bend line that stops while the part's bend runs on: just past a square end of the line (0.02 T past it, a
+    //     quarter of the Rip gap at most: nearer than any relief, rip or gap; a mitred, tapered or Closed Corner end is
+    //     not asked: its line ends on the mitre) the part has this bend's own section (bendSection below), and no
+    //     other bend line of the flat goes on from there. The line's end is where trimBendToMetal left it, so a
+    //     relief, a hole or a cut through the bend's end does not warn;
+    //   - a flange built on a piece of its edge (record.narrow, flangeLayout's cornerEdge with K.smWhole.corner off).
+    // bendSection(fi)(t) -> the part has the bend of record fi at distance t from fi.a along the bend: metal at the
+    // middle of the thickness at a quarter, half and three quarters of the angle, AND air just outside the bend's
+    // outer surface and inside its inner one. Metal at mid-thickness alone is not the bend (review 1): a flange that
+    // butts against its neighbour's on the next edge has the neighbour's bend there where it leaves the plate, a
+    // Material Inside flange narrower than its edge or one that ends at an inside corner has the plate beside it; both
+    // are a flat slab under the sheet's face, which also holds the point outside the outer surface (the outer probe
+    // sits eOut outside, never past 0.3 of the surface's own drop below the sheet's far face there, so wherever the
+    // slab holds the mid point it holds this one). A wall standing there fills the inside of the bend.
+    function flatBendCheck() {
+      function nameOf(k) { var id = flangeIds[k], f = id ? findFeature(model, id.feature) : null; return f && f.name ? f.name : 'A bend'; }
+      var un = model.units === 'mm' ? ' mm' : ' in', fewTest = null, canTest = !!(build.body && build.body.pointTester);
+      // (a few probes a bend: the ray tester, unless the flat built the part's point tester already)
+      function metal(X) { if (bodyTester) return bodyTester(X); if (!fewTest) fewTest = boxProbes(build.body); return fewTest(X); }
+      function bendSection(fi) {
+        var dir = norm(sub(fi.b, fi.a)), C = add(fi.origin, scale(fi.u, fi.R)), tC = dot(sub(C, fi.a), dir), A = fi.angle, R = fi.R, Tt = fi.T;
+        function at(r, th, t) { return add(add(add(C, scale(fi.o, r * Math.sin(th))), scale(fi.u, -r * Math.cos(th))), scale(dir, t - tC)); }
+        function eOut(th) { var c = Math.cos(th); return c > 1e-9 ? Math.min(0.05 * Tt, 0.3 * (R + Tt) * (1 - c) / c) : 0.05 * Tt; }
+        var sec = function (t) {
+          if (!metal(at(R + Tt / 2, A / 2, t))) return false;
+          if (metal(at(R + Tt + eOut(0.75 * A), 0.75 * A, t))) return false;
+          if (!metal(at(R + Tt / 2, 0.75 * A, t)) || !metal(at(R + Tt / 2, 0.25 * A, t))) return false;
+          if (metal(at(R + Tt + eOut(A / 2), A / 2, t))) return false;
+          return !(R > 0.2 * Tt && (metal(at(0.9 * R, A / 2, t)) || metal(at(0.9 * R, 0.75 * A, t))));
+        };
+        // (review 5) metal at mid-thickness at two of the three angles: enough to say the bend's metal is still in the
+        // part, for a bend the unfold did not reach. On a solid that is not closed (a crack along the start of this
+        // very bend: four 56.25 degree flanges on a strip, T .048, R .06) the point test answers "air" for the quarter
+        // angle all along the bend: the full section then said the bend was gone, and the flat lost a flange with only
+        // the general "not closed" warning
+        sec.mostly = function (t) {
+          var n = 0;
+          [0.25, 0.5, 0.75].forEach(function (fr) { if (metal(at(R + Tt / 2, fr * A, t))) n++; });
+          return n >= 2;
+        };
+        return sec;
+      }
+      function testable(fi) { return canTest && fi.angle > 0.035 && fi.len > 1e-9 && fi.T > 0 && fi.R >= 0 && fi.origin && fi.o && fi.u; }
+      flanges.forEach(function (fi, k) {
+        if (!fi || fi.kind !== 'edge' || usedFlanges[k] || openUnfold) return;
+        if (testable(fi)) {   // is the bend still in the part? (seven places along it)
+          var has = bendSection(fi), there = false;
+          for (var q = 0; q < 7 && !there; q++) there = has(fi.len * (q + 0.5) / 7) || has.mostly(fi.len * (q + 0.5) / 7);
+          if (!there) return;
+        }
+        warn('Flat pattern: ' + nameOf(k) + ' has a bend at ' + bcPt(fi.mid) + ' that is not in the flat pattern (the unfold did not reach it): its bend line and its flange are missing. Check the part before cutting.');
+      });
+      bendChecks.forEach(function (c) {
+        var fi = c.fi, bd = c.bend;
+        if (!fi || fi.kind !== 'edge' || !bd.a || !bd.b) return;
+        var L = Math.hypot(bd.b[0] - bd.a[0], bd.b[1] - bd.a[1]);
+        if (fi.narrow > fi.len) warn('Flat pattern: ' + nameOf(c.k) + ' is ' + fmtN(+fi.len.toPrecision(6)) + un + ' long on an edge ' + fmtN(+(+fi.narrow).toPrecision(6)) + un + ' long, and so is its bend line. Check the flange before cutting.');
+        if (!testable(fi) || !(L > 1e-9)) return;
+        var has = bendSection(fi), dl = Math.min(0.02 * fi.T, 0.25 * ripDefaultGap(model)), e2 = [(bd.b[0] - bd.a[0]) / L, (bd.b[1] - bd.a[1]) / L];
+        var ta = c.t[0] + Math.hypot(bd.a[0] - c.a0[0], bd.a[1] - c.a0[1]), tb = c.t[1] - Math.hypot(bd.b[0] - c.b0[0], bd.b[1] - c.b0[1]), past = 0;
+        // another bend line of the flat goes on from this end (two flanges side by side on one edge: the part's bend
+        // is one, the flat has it in two lines): parallel, its strip against this one, over the point just past the end
+        function goesOn(P, sg) {
+          var Q = [P[0] + sg * e2[0] * dl, P[1] + sg * e2[1] * dl];
+          return bends.some(function (ob) {
+            if (ob === bd || !ob.a || !ob.b) return false;
+            var d = [ob.b[0] - ob.a[0], ob.b[1] - ob.a[1]], l2 = Math.hypot(d[0], d[1]);
+            if (!(l2 > 1e-9) || Math.abs(d[0] * e2[1] - d[1] * e2[0]) > 0.02 * l2) return false;
+            var s = ((Q[0] - ob.a[0]) * d[0] + (Q[1] - ob.a[1]) * d[1]) / l2, off = Math.abs((Q[0] - ob.a[0]) * d[1] - (Q[1] - ob.a[1]) * d[0]) / l2;
+            return s > -dl && s < l2 + dl && off <= 0.5 * ((bd.ba || 0) + (ob.ba || 0)) + 1e-6 * (1 + l2);
+          });
+        }
+        // how far the part's bend runs on past the line's end (doubling steps, to the first place without it; 64 at most)
+        function run(t, sg) { var d = dl, far = 0; for (var q = 0; q < 64 && has(t + sg * d); q++) { far = d; d *= 2; } return far; }
+        if (c.square[0] && !goesOn(bd.a, -1)) past += run(ta, -1);
+        if (c.square[1] && !goesOn(bd.b, 1)) past += run(tb, 1);
+        if (past > 0) warn('Flat pattern: the bend line of ' + nameOf(c.k) + ' is ' + fmtN(+L.toPrecision(6)) + un + ' long, but the part\'s bend runs on at least ' + fmtN(+past.toPrecision(3)) + un + ' past it. Check the bend before cutting.');
+      });
+      // (review 6) a cut across a bend whose openings on the two surfaces of the bend and in the flat disagree: the flat
+      // cannot be trusted there (bendSurfaceNotches). One warning a bend, with its worst cut. CUT_ACROSS: rel, how far
+      // the largest of the three areas is over the smallest; abs, the least difference that counts, in T². And the two
+      // surfaces' openings as boxes (areas can be alike by chance: a counterbore's opening on the outside of the bend
+      // against the through hole's, spread by the unroll, on the inside): an edge of one box lies more than rel of the
+      // box's size, and more than len · T, from the other's.
+      bendCuts.forEach(function (bc) {
+        var worst = null, n = 0, T2 = bc.fi.T * bc.fi.T, floor = CUT_ACROSS.abs * T2;
+        bc.cuts.forEach(function (c) {
+          var hi = Math.max(c.inside, c.outside, c.flat), lo = Math.min(c.inside, c.outside, c.flat), apart = 0, bi = c.box.inside, bo = c.box.outside;
+          if (bi && bo && c.inside > floor && c.outside > floor) [0, 2].forEach(function (ax) {
+            var w = Math.max(bi[ax + 1] - bi[ax], bo[ax + 1] - bo[ax]), d = Math.max(Math.abs(bi[ax] - bo[ax]), Math.abs(bi[ax + 1] - bo[ax + 1]));
+            if (d > CUT_ACROSS.rel * w && d > CUT_ACROSS.len * bc.fi.T) apart = Math.max(apart, d);
+          });
+          var byArea = hi - lo > floor && hi - lo > CUT_ACROSS.rel * hi;
+          if (!byArea && !apart) return;
+          n++;
+          var rank = Math.max(hi - lo, apart * Math.sqrt(hi));
+          if (!worst || rank > worst.rank) worst = { rank: rank, c: c, apart: byArea ? 0 : apart };
+        });
+        if (!worst) return;
+        var a2 = model.units === 'mm' ? ' mm²' : ' in²', c = worst.c, nm = nameOf(bc.k);
+        function ar(x) { return fmtN(+x.toPrecision(3)) + a2; }
+        function side(x, where) { return x > floor ? ar(x) + ' on the ' + where : 'none on the ' + where; }
+        var shows = !(c.flat > floor) ? 'no opening there' : Math.abs(c.flat - c.inside) <= 1e-6 * c.flat ? 'the ' + ar(c.inside) + ' opening' : Math.abs(c.flat - c.outside) <= 1e-6 * c.flat ? 'the ' + ar(c.outside) + ' opening' : 'an opening of ' + ar(c.flat) + ' there';
+        warn('Flat pattern: ' + (n > 1 ? n + ' cuts cross' : 'a cut crosses') + ' ' + (nm === 'A bend' ? 'a bend' : 'the bend of ' + nm) + ' at an angle to the sheet or only part of the way through it' + (n > 1 ? '; the one furthest off has an opening of ' : ': its opening is ') +
+          side(c.outside, 'outside of the bend') + ' and ' + side(c.inside, 'inside') + (worst.apart ? ', their edges up to ' + fmtN(+worst.apart.toPrecision(3)) + un + ' apart' : '') + '. The flat pattern shows ' + shows + '; check the flat before cutting, or make the cut a Normal Cut.');
+      });
+      // (review 4) a bend that ends a hair off the sheet's face (hairOff) may have left the solid open: said here, with
+      // the bend. Parts drawn in Anvil only (an imported solid's cracks are its file's), and only such a part is asked.
+      if (!isInsertBends(base) && !openUnfold) {
+        var hairK = -1;
+        flanges.forEach(function (fi, k) { if (hairK < 0 && fi && fi.angle != null && fi.R != null && hairOff(+fi.angle, +fi.R, +(fi.T != null ? fi.T : T))) hairK = k; });
+        var nOpen = hairK >= 0 ? meshOpenCount(meshIn) : 0;
+        if (nOpen) {
+          var hf = flanges[hairK], hDeg = hf.angle * 180 / Math.PI;
+          warn('Flat pattern: the solid is not closed (' + nOpen + ' open edge' + (nOpen > 1 ? 's' : '') + '). The ' + fmtN(+hDeg.toPrecision(7)) + '° bend of ' + nameOf(hairK) + ' at radius ' + fmtN(+(+hf.R).toPrecision(6)) + un +
+            ' ends within a hair of the plane of the sheet\'s face, too close for the solid to close there. Check the flat before cutting, or change the angle or the radius a little (for example ' + fmtN(Math.round((hDeg + 0.1) * 10) / 10) + '°).');
+        }
+      }
+    }
     // rfRH: a mesh file (STL / OBJ / 3MF) has facets only: nothing says which walls are flat, so a round hole and a
     // many-sided polygon both reach the DXF as a fitted circle or arc (a hole of 16 unequal sides came out as a circle
     // of equal chords). Said, not guessed. The same for a STEP / IGES import kept from before the reader recorded the
@@ -4272,7 +4892,8 @@
   // across a bend leaves facets next to the sheet within the grouping's rounding): those keep their own faces, after
   // all the planes, so the unfold always meets a real plane first.
   function planeFaces(mesh) {
-    if (!mesh.faces.some(function (f) { return f.polys && f.polys.length && f.polys[0].face != null; })) return mesh;
+    // lane flatstep (rfRJ): Anvil's own mesh: a flat face the mesher split at a healed vertex is one face again
+    if (!mesh.faces.some(function (f) { return f.polys && f.polys.length && f.polys[0].face != null; })) return wholeFaces(mesh);
     var groups = {}, faces = [], curved = [];
     mesh.faces.forEach(function (f) {
       if (f.polys && f.polys.length && f.polys[0].surf) { curved.push(f); return; }
@@ -4792,7 +5413,7 @@
   // where a wall meets its bend, corners inside bends and corners of holes and notches are not corners.
   var BC_MAX_ANGLE = 150 * Math.PI / 180, BC_KINDS = ['chamfer', 'fillet'];
   function sheetCorners(body, T) {
-    var mesh = meshFromBody(coplanarBody(body)), inside = body.pointTester(), faces = [], corners = [];
+    var mesh = sheetMesh(body), inside = body.pointTester(), faces = [], corners = [];
     var d = 0.25 * T, tolW = 1e-6 * (1 + T) + 1e-4 * T;
     function curved(face) { return (face.polys || []).some(function (p) { return !!p.surf; }); }
     mesh.faces.forEach(function (face, fi) {
@@ -5657,7 +6278,7 @@
   // (s = BA·θ/A at the true angle, as wrapRegion places its points; t along the axis). A bend made by flangeProfile /
   // wrapRegion is radial through the thickness, so these polygons are its developed shape whatever its ends look like.
   function bendCapPolys(M, sec, BA, plane, t0, t1, z) {
-    var R = sec.R, T = sec.T, A = sec.A, segs = Math.max(4, Math.round(8 * A / (Math.PI / 2))), out = [];
+    var R = sec.R, T = sec.T, A = sec.A, segs = bendSegs(A, R, T), out = [];
     var tol = 1e-6 * (R + T), tolS = 1e-9 * Math.max(T, BA), tolT = 1e-9 * Math.max(1, t1 - t0), fac = [];
     if (z == null) z = T;   // (z = 0: the inner cylinder's chords, the same (s, t))
     for (var k = 0; k < segs; k++) { var ta = A * k / segs, tb = A * (k + 1) / segs, tm = (ta + tb) / 2; fac.push({ c: Math.sin(tm), d: -Math.cos(tm), w: (R + z) * Math.cos((tb - ta) / 2) }); }
@@ -5857,7 +6478,7 @@
     inBands.forEach(function (rc) {
       var zk = Object.keys(rc.zs);
       if (!rc.foot.length || !cyls.length || zk.length !== 1) return;
-      var segs = Math.max(4, Math.round(8 * rc.sec.A / (Math.PI / 2))), fc = footCurves({ cyls: cyls, z: +zk[0] }, rc.sec, rc.BA, rc.plane, segs);
+      var segs = bendSegs(rc.sec.A, rc.sec.R, rc.sec.T), fc = footCurves({ cyls: cyls, z: +zk[0] }, rc.sec, rc.BA, rc.plane, segs);
       rb.foot.push({ kind: 'normalCutFoot', feature: rc.feature, index: rc.index,
         feet: cyls.map(function (c, k) { return c.Pl ? { plane: { n: c.Pl.n.slice(), w: c.Pl.w }, z: +zk[0], tol: fc[k].tol } : { cyl: { o: c.S.o.slice(), d: c.S.d.slice(), r: c.S.r }, z: +zk[0], tol: fc[k].tol }; }) });
     });
@@ -5906,7 +6527,7 @@
     var r = f.fillet == null || f.fillet === '' ? 0 : +f.fillet;
     if (!isFinite(r) || r < 0) throw new Error('Welded Corner: the fillet radius must be zero or more.');
     if (!f.faces || !f.faces.length) throw new Error('Welded Corner: pick a side face of the corner to weld.');
-    var mesh = meshFromBody(coplanarBody(ctx.body)), outl = {}, tol = 1e-6 * (1 + T), dMax = 10 * T + 2 * R;
+    var mesh = sheetMesh(ctx.body), outl = {}, tol = 1e-6 * (1 + T), dMax = 10 * T + 2 * R;
     function curved(face) { return (face.polys || []).some(function (p) { return !!p.surf; }); }
     function comps(fi) {
       if (outl[fi] !== undefined) return outl[fi];
@@ -6064,7 +6685,7 @@
     if (!(gap > 0) || !isFinite(gap)) throw new Error('Rip: the gap must be a positive number.');
     if (!f.edges || !f.edges.length) throw new Error('Rip: pick the corner edges to rip.');
     var sheet = model.sheet && resolvedModel(model).model.sheet, Ts = sheet ? +sheet.thickness : NaN;
-    var mesh = meshFromBody(coplanarBody(body)), edges = bodyEdges(mesh), inside = body.pointTester();
+    var mesh = sheetMesh(body), edges = sheetEdges(mesh), inside = body.pointTester();
     var tol = model.units === 'in' ? 0.01 : 0.25, tools = [], corners = [];
     f.edges.forEach(function (spec) {
       var at = spec.at || spec, dir = spec.direction || f.direction || 'both';
@@ -6716,7 +7337,7 @@
     var ratio = type === 'butt' || f.ratio == null ? 1 : +f.ratio;
     if (!isFinite(ratio) || ratio < 0 || ratio > 1) throw new Error('Closed Corner: the overlap/underlap ratio must be between 0 and 1.');
     if (!f.faces || !f.faces.length) throw new Error('Closed Corner: pick the end faces of a flange to extend.');
-    var mesh = meshFromBody(coplanarBody(ctx.body)), outl = {};
+    var mesh = sheetMesh(ctx.body), outl = {};
     function curved(face) { return (face.polys || []).some(function (p) { return !!p.surf; }); }
     // a face's components: each outer loop (CCW in the face's frame) with the holes inside it
     function comps(fi) {
@@ -7004,7 +7625,7 @@
     if (!body || !w.ts) return null;
     var lo = Math.min.apply(null, w.ts), hi = Math.max.apply(null, w.ts), sec = w.sec, T = sec.T;
     if (!(hi - lo > 1e-6 * (1 + T))) return null;
-    var segs = Math.max(4, Math.round(8 * sec.A / (Math.PI / 2)));
+    var segs = bendSegs(sec.A, sec.R, sec.T);
     var sector = bendSector(sec, w.plane, lo, hi), want = segs * (sec.R + T / 2) * T * Math.sin(sec.A / segs) * (hi - lo);
     var got = body.intersect(sector);
     if (!got.polygons.length || Math.abs(got.volume() - want) > 1e-7 * want) return null;
@@ -7834,14 +8455,23 @@
   // other way behind it); the Builder / PM measure the sheet's T with it
   function sheetThicknessAt(body, P, units) {
     if (!body || !body.polygons || !body.polygons.length) throw new Error('Insert Bends: there is no solid to bend yet.');
-    var mesh = meshFromBody(coplanarBody(body)), inside = ibFewProbes(body), tol = units === 'in' ? 0.01 : 0.25, pr = units === 'in' ? 1e-4 : 2.5e-3;
+    var mesh = sheetMesh(body), inside = ibFewProbes(body), tol = units === 'in' ? 0.01 : 0.25, pr = units === 'in' ? 1e-4 : 2.5e-3;
     var i = ibFaceAt(mesh, P, tol);
     // lane RB: a point on a rolled wall (no flat face there): the two radii
     if (i < 0 || ibCurvedFace(mesh.faces[i])) { var rl = ibRolled(body, P, units); if (rl) return rl.T; }
     if (i < 0) throw new Error('Insert Bends: there is no flat face at ' + bcPt(P) + '.');
-    var g = mesh.faces[i], n = g.normal, Q = sub(P, scale(n, dot(n, P) - g.w)), ts = [];
-    mesh.faces.forEach(function (h) { if (dot(h.normal, n) < -0.999) { var t = g.w + h.w; if (t > pr) ts.push(t); } });
-    ts.sort(function (a, b) { return a - b; });
+    var g = mesh.faces[i], n = g.normal, Q = sub(P, scale(n, dot(n, P) - g.w)), ts = [], ta = [];
+    mesh.faces.forEach(function (h) { if (dot(h.normal, n) < -0.999) { var t = g.w + h.w; if (t > pr) ta.push({ t: t, area: h.area || 0 }); } });
+    ta.sort(function (a, b) { return a.t - b.t; });
+    // lane flatstep (rfRJ): back faces whose planes lie within the probe step of each other are one back face read
+    // several times (a face the mesher split at a healed vertex: the plane of a fanned sliver is tilted 1e-6, so its
+    // offset at the origin is 6e-6 off on a 10 in part, and the smallest came first: 0.05979362 for 16 ga). The
+    // thickness is the largest piece's: the sheet's own back face.
+    for (var q = 0; q < ta.length; q++) {
+      var best = ta[q], q1 = q;
+      while (q1 + 1 < ta.length && ta[q1 + 1].t - ta[q].t <= pr) { q1++; if (ta[q1].area > best.area) best = ta[q1]; }
+      ts.push(best.t); q = q1;
+    }
     // -> [thickness under X (null: none), true when the metal ran on through a nearer back face's plane: X stands
     // under another wall]
     function under(X) {
@@ -8451,6 +9081,51 @@
   // lane RB: a point tester for a few probes (sheetThicknessAt asks two to a dozen): the parity of a ray's crossings
   // with the body's polygons, no BSP (0.5 s to build on an imported plate whose faces are fans of slivers). Past 32
   // probes it hands over to the shared BSP (ibTester). The ray runs along an odd direction so it meets no edge.
+  // lane flatstep (rfRJ, review 3): boxProbes(body) -> ibFewProbes' answer (the same ray, the same triangle test) for a
+  // caller that asks a few points on every call of flatPattern (flatBendCheck: two or more a bend). Each polygon's reach
+  // across the ray is kept (two numbers either way, once a body: a WeakMap), so a probe tests the triangles of the few
+  // polygons its ray can meet and no others: on a panel of 1 200 holes and four flanges (118 000 polygons) the check was
+  // 8 % of the flat's time, each probe a pass through every triangle.
+  var probeBoxes = typeof WeakMap === 'function' ? new WeakMap() : null, probeStats = { probes: 0, tris: 0 };   // (counted for the tests)
+  function boxProbes(body) {
+    var D = norm([0.5773502691896258 + 1.1e-3, 0.5773502691896258 - 2.3e-3, 0.5773502691896258 + 0.7e-3]), polys = body.polygons, n = polys.length;
+    var E1 = norm(cross(D, [1, 0, 0])), E2 = cross(D, E1), tab = probeBoxes ? probeBoxes.get(body) : null;
+    if (!tab || tab.length !== 4 * n) {
+      tab = new Float64Array(4 * n);
+      for (var i = 0; i < n; i++) {
+        var vs = polys[i].vertices, a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+        for (var j = 0; j < vs.length; j++) {
+          var q = vs[j].pos, sa = q.x * E1[0] + q.y * E1[1] + q.z * E1[2], sb = q.x * E2[0] + q.y * E2[1] + q.z * E2[2];
+          if (sa < a0) a0 = sa; if (sa > a1) a1 = sa; if (sb < b0) b0 = sb; if (sb > b1) b1 = sb;
+        }
+        var m = 1e-9 * (1 + Math.abs(a0) + Math.abs(a1) + Math.abs(b0) + Math.abs(b1));
+        tab[4 * i] = a0 - m; tab[4 * i + 1] = a1 + m; tab[4 * i + 2] = b0 - m; tab[4 * i + 3] = b1 + m;
+      }
+      if (probeBoxes) probeBoxes.set(body, tab);
+    }
+    return function (p) {
+      var px = p[0], py = p[1], pz = p[2], hits = 0, pa = px * E1[0] + py * E1[1] + pz * E1[2], pb = px * E2[0] + py * E2[1] + pz * E2[2];
+      probeStats.probes++;
+      for (var k = 0; k < n; k++) {
+        if (pa < tab[4 * k] || pa > tab[4 * k + 1] || pb < tab[4 * k + 2] || pb > tab[4 * k + 3]) continue;
+        var vs = polys[k].vertices, a = vs[0].pos;
+        probeStats.tris += vs.length - 2;
+        for (var j = 1; j + 1 < vs.length; j++) {
+          var b = vs[j].pos, c = vs[j + 1].pos;
+          var e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z, e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
+          var hx = D[1] * e2z - D[2] * e2y, hy = D[2] * e2x - D[0] * e2z, hz = D[0] * e2y - D[1] * e2x, det = e1x * hx + e1y * hy + e1z * hz;
+          if (Math.abs(det) < 1e-30) continue;
+          var sx = px - a.x, sy = py - a.y, sz = pz - a.z, u = (sx * hx + sy * hy + sz * hz) / det;
+          if (u < 0 || u > 1) continue;
+          var qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x, v = (D[0] * qx + D[1] * qy + D[2] * qz) / det;
+          if (v < 0 || u + v > 1) continue;
+          if ((e2x * qx + e2y * qy + e2z * qz) / det > 0) hits++;
+        }
+      }
+      return (hits & 1) === 1;
+    };
+  }
+  K.smProbes = { box: boxProbes, few: function (body) { return ibFewProbes(body); }, stats: probeStats };
   function ibFewProbes(body) {
     var calls = 0, bsp = null, D = norm([0.5773502691896258 + 1.1e-3, 0.5773502691896258 - 2.3e-3, 0.5773502691896258 + 0.7e-3]);
     return function (p) {
@@ -8486,7 +9161,7 @@
     if (IB_RELIEFS.indexOf(relief) < 0) throw new Error(what + ': Auto Relief must be "rect" or "none".');
     var P0 = f.fixedFace;
     if (!P0 || P0.length !== 3) throw new Error(what + ': pick the fixed face.');
-    var mesh = meshFromBody(coplanarBody(body));
+    var mesh = sheetMesh(body);
     var tolU = model.units === 'in' ? 0.01 : 0.25, dl = 1e-3 * T, eps = 0.1 * T, ov = T / 2;
     // lane RB: a rolled sheet fixed by a point on its roll: no bend to insert, the flat develops the roll (ibRolledFlat)
     if (f.type !== 'convertSM') {
@@ -8683,7 +9358,7 @@
         corners.push({ loop: [[-RT, -RT], [eps, -RT], [eps, eps], [-RT, eps]], plane: { origin: b.L.O0, x: b.L.n1, y: b.L.n2, n: b.L.d }, a: k ? s - RT : s - eps, b: k ? s + eps : s + RT });
       });
     });
-    var fills = [], wedges = [], info = [], segs = function (A) { return Math.max(4, Math.round(8 * A / (Math.PI / 2))); };
+    var fills = [], wedges = [], info = [];
     var Rs = R;
     bends.forEach(function (b) {
       var R = b.round ? b.round.R : Rs, RT = R + T;   // lane rfIH: a rounded bend's own radius
@@ -8698,7 +9373,7 @@
         var free = function (s, sg) { var q = s + sg * dl; return !inside(b.P(-T / 2, -T / 2, q)) && !inside(b.P(-T / 2, bpp, q)) && !inside(b.P(bpp, -T / 2, q)); };
         var e0 = b.trim[0] || free(b.s0, -1) ? eps : 0, e1 = b.trim[1] || free(b.s1, 1) ? eps : 0, RTe = RT + eps;
         fills.push({ loop: [[0, 0], [RTe, 0], [RTe, RTe * tA], [RTe * cA, RTe * sA]], plane: plane, a: b.s0 - e0, b: b.s1 + e1 });
-        var n = segs(A), loop = [[R, -ov], [RT, -ov]], k;
+        var n = bendSegs(A, R, T), loop = [[R, -ov], [RT, -ov]], k;
         for (k = 0; k <= n; k++) loop.push([RT * Math.cos(A * k / n), RT * Math.sin(A * k / n)]);
         loop.push([RT * cA - ov * sA, RT * sA + ov * cA], [R * cA - ov * sA, R * sA + ov * cA]);
         if (R > 0) for (k = n; k >= 0; k--) loop.push([R * Math.cos(A * k / n), R * Math.sin(A * k / n)]);
@@ -8759,6 +9434,7 @@
     info.forEach(function (r) { (r.ibEnds || []).forEach(function (e) { if (e) delete e.bp; }); });
     mitre.forEach(function (m) {
       var e = info[m[0]].ibEnds[m[1]];
+      (info[m[0]].ibMitre || (info[m[0]].ibMitre = [false, false]))[m[1]] = true;   // (lane flatstep, rfRJ: see flatBendCheck)
       // (a slanted mitre end: straight from its base-side to its wall-side corner; the folded bend's own curved end is the
       // corner's, not a notch: `mitre` keeps flatPattern's bendSurfaceNotches off it)
       if (slant[m[0] + '/' + m[1]]) { if (e) e.mitre = true; return; }
@@ -8827,10 +9503,10 @@
     if (!sheet) throw new Error(what + ': the part has no sheet parameters (thickness, bend radius).');
     var T = +sheet.thickness, P0 = f.fixedFace;
     if (!P0 || P0.length !== 3) throw new Error(what + ': pick the fixed face.');
-    var mesh = meshFromBody(coplanarBody(body)), tol = model.units === 'in' ? 0.01 : 0.25;
+    var mesh = sheetMesh(body), tol = model.units === 'in' ? 0.01 : 0.25;
     var fixed = ibFaceAt(mesh, P0, tol);
     if (fixed < 0) throw new Error(what + ': there is no flat face at ' + bcPt(P0) + '.');
-    var sharp = bodyEdges(mesh).filter(function (e) { return e.faces.length === 2 && !e.smooth && e.convex; });
+    var sharp = sheetEdges(mesh).filter(function (e) { return e.faces.length === 2 && !e.smooth && e.convex; });
     if (!f.bendEdges || !f.bendEdges.length) throw new Error(what + ': pick the bend edges.');
     var round = null, facets = {};
     var bendE = f.bendEdges.map(function (s) {
@@ -8905,7 +9581,7 @@
     var what = 'Collect All Bends', units = opts.units || 'mm';
     if (!body || !body.polygons || !body.polygons.length) throw new Error(what + ': there is no solid to convert yet.');
     if (!P0 || P0.length !== 3) throw new Error(what + ': pick the fixed face first.');
-    var mesh = meshFromBody(coplanarBody(body)), tol = units === 'in' ? 0.01 : 0.25, pr = units === 'in' ? 1e-4 : 2.5e-3;
+    var mesh = sheetMesh(body), tol = units === 'in' ? 0.01 : 0.25, pr = units === 'in' ? 1e-4 : 2.5e-3;
     var fixed = ibFaceAt(mesh, P0, tol);
     if (fixed < 0) throw new Error(what + ': there is no flat face at ' + bcPt(P0) + '.');
     var wall = null;
@@ -8993,7 +9669,7 @@
   // Convert shells into one): { mid (a point on its outside face, as Collect stores it), R, RT, A } or null
   function insertBendsRoundAt(body, P, T, units) {
     if (!body || !body.polygons || !body.polygons.length || !P || !(T > 0)) return null;
-    var mesh = meshFromBody(coplanarBody(body)), tol = units === 'in' ? 0.01 : 0.25, hit = null;
+    var mesh = sheetMesh(body), tol = units === 'in' ? 0.01 : 0.25, hit = null;
     ibRoundBends(body, mesh, T, units).concat(ibSolidRounds(body, mesh, T, units)).forEach(function (rb) { if (!hit && ibNearRound(rb, P, tol)) hit = rb; });
     return hit && { mid: hit.mid.slice(), R: hit.R, RT: hit.RT, A: hit.A, solid: !!hit.solid };
   }
@@ -9066,7 +9742,7 @@
       var T1 = [pts[q + 1][0] - segs[q].d[0] * J.sb, pts[q + 1][1] - segs[q].d[1] * J.sb];
       J.C = [T1[0] + J.t * segs[q].l[0] * J.rho, T1[1] + J.t * segs[q].l[1] * J.rho];
       J.a0 = Math.atan2(-J.t * segs[q].l[1], -J.t * segs[q].l[0]);
-      J.n = Math.max(4, Math.round(8 * J.A / (Math.PI / 2)));
+      J.n = bendSegs(J.A, J.R, T);
     });
     var flats = segs.map(function (g, q) {
       var fl = g.L - (q > 0 ? joints[q - 1].sb : 0) - (q < m - 1 ? joints[q].sb : 0);
@@ -9141,7 +9817,7 @@
   K.buildFlange = buildFlange; K.flangeLayout = flangeLayout; K.buildJog = buildJog; K.normalCutTool = normalCutTool;
   _.mergeFlatRegions = mergeFlatRegions;   // lane sweptflange-2 (Swept Flange / Lofted-Bend cuts)
   _.flatPolyGrid = flatPolyGrid;           // lane flatperf (tests read flatPolyGrid.ops)
-  K.flangeProfile = flangeProfile; K.flatPattern = flatPatternOut; K.flatOptions = flatOptions; K.flatOptionsOf = flatOptionsOf; K.FLAT_OPTION_DEFAULTS = FLAT_OPTION_DEFAULTS; K.sheetCutList = sheetCutList; K.CUT_LIST_NAMES = CUT_LIST_NAMES; K.cleanFlatLoop = cleanFlatLoop; K.snapFlatCircle = snapFlatCircle; K.flatCircleTol = flatCircleTol; K.bendAllowance = bendAllowance; K.sheetParams = sheetParams;
+  K.bendSegs = bendSegs; K.flatCutAcross = CUT_ACROSS; K.flangeProfile = flangeProfile; K.flatPattern = flatPatternOut; K.flatOptions = flatOptions; K.flatOptionsOf = flatOptionsOf; K.FLAT_OPTION_DEFAULTS = FLAT_OPTION_DEFAULTS; K.sheetCutList = sheetCutList; K.CUT_LIST_NAMES = CUT_LIST_NAMES; K.cleanFlatLoop = cleanFlatLoop; K.snapFlatCircle = snapFlatCircle; K.flatCircleTol = flatCircleTol; K.bendAllowance = bendAllowance; K.sheetParams = sheetParams;
   K.bendDeduction = bendDeduction; K.outsideSetback = outsideSetback; K.bendCalc = bendCalc; K.bendTableLookup = bendTableLookup;
   K.makeSheet = makeSheet; K.sheetKFactor = sheetKFactor; K.sheetNote = sheetNote; K.gaugeTables = GAUGE_TABLES; K.gaugeTable = gaugeTable; K.gaugeRow = gaugeRow;
   K.DEFAULT_K_FACTOR = DEFAULT_K; K.LEGACY_K_FACTOR = LEGACY_K; K.AUTO_RELIEF_RATIO = AUTO_RELIEF_RATIO; K.DEFAULT_GAUGE_TABLE = DEFAULT_GAUGE_TABLE; K.BEND_ALLOWANCE_TYPES = BA_TYPES.slice();
@@ -9386,7 +10062,7 @@
   }
   // the flat sheet faces of a body (the opposite face T behind): { plane, loops, w } as faceOutline gives them
   function ftSheetFaces(body, T) {
-    var mesh = meshFromBody(coplanarBody(body)), out = [], tolW = 1e-6 * (1 + T) + 1e-4 * T;
+    var mesh = sheetMesh(body), out = [], tolW = 1e-6 * (1 + T) + 1e-4 * T;
     function curved(face) { return (face.polys || []).some(function (p) { return !!p.surf; }); }
     mesh.faces.forEach(function (face, fi) {
       if (curved(face)) return;
@@ -9624,13 +10300,13 @@
   function smMesh(body) {
     var c = smMeshCache && smMeshCache.get(body);
     if (!c) {
-      var mesh = meshFromBody(coplanarBody(body));
+      var mesh = sheetMesh(body);
       c = { mesh: mesh, edges: null };
       if (smMeshCache) smMeshCache.set(body, c);
     }
     return c;
   }
-  function smEdges(body) { var c = smMesh(body); if (!c.edges) c.edges = bodyEdges(c.mesh); return c; }
+  function smEdges(body) { var c = smMesh(body); if (!c.edges) c.edges = sheetEdges(c.mesh); return c; }
 
   // ---- lane panelperf (rfOE): the edges beside a pick, without meshing the whole body ---------------------------------
   // An Edge Flange on a 1800-hole panel (174 000 polygons) spent 5 of its 6 s on smMesh + bodyEdges of the whole sheet,
@@ -9847,6 +10523,16 @@
       if (e.faces.length < 2) return smNo('lone');
       for (k = 0; k < e.faces.length; k++) if (!onLine(faces[e.faces[k]], e.a, e.b)) return smNo('offLine');
       out.push(e);
+    }
+    // lane flatstep (rfRJ): an edge that goes on, end to end, in another piece between the same two faces (wholeEdges
+    // joins them, from the whole body's edges): no answer
+    for (i = 0; i < out.length; i++) {
+      var oe = out[i];
+      for (k = 0; k < all.length; k++) {
+        var g = all[k];
+        if (g === oe || g.faces.length !== 2 || !((g.faces[0] === oe.faces[0] && g.faces[1] === oe.faces[1]) || (g.faces[0] === oe.faces[1] && g.faces[1] === oe.faces[0]))) continue;
+        if (g.ka === oe.ka || g.ka === oe.kb || g.kb === oe.ka || g.kb === oe.kb) return smNo('pieces');
+      }
     }
     return { mesh: full, edges: out };
   }

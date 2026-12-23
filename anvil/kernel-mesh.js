@@ -308,7 +308,7 @@
         if (dot(e.u, g.u) > -1 + 1e-9) continue;
         if (g.lo[0] > e.hi[0] || g.hi[0] < e.lo[0] || g.lo[1] > e.hi[1] || g.hi[1] < e.lo[1] || g.lo[2] > e.hi[2] || g.hi[2] < e.lo[2]) continue;
         var gb = add(g.a, scale(g.u, g.L));
-        if (offLine(e, g.a) > tol || offLine(e, gb) > tol) continue;
+        if (e.L >= g.L ? (offLine(e, g.a) > tol || offLine(e, gb) > tol) : (offLine(g, e.a) > tol || offLine(g, add(e.a, scale(e.u, e.L))) > tol)) continue;
         var s0 = dot(sub(gb, e.a), e.u), s1 = dot(sub(g.a, e.a), e.u); // g runs backwards along e
         var t0 = Math.max(0, s0), t1 = Math.min(e.L, s1);
         if (t1 - t0 <= tol) continue;

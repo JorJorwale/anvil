@@ -1069,7 +1069,7 @@ var CSG = (function () {
       EXACT = true; HEAL_LEFT = 0;
       try { r2 = raw.call(A, B); } finally { EXACT = false; }
       if (OPTIONS.retryLog) OPTIONS.retryLog({ left: left, left2: HEAL_LEFT, thin: thinCount(r.polygons, frag), thin2: thinCount(r2.polygons, FRAG), r: r, r2: r2 });
-      if (HEAL_LEFT < left && (!HEAL_LEFT || HEAL_LEFT * 10 <= left || thinCount(r2.polygons, FRAG) <= thinCount(r.polygons, frag))) { r = r2; left = HEAL_LEFT; frag = FRAG; RETRY.won++; won = true; }
+      if (HEAL_LEFT < left && (!HEAL_LEFT || HEAL_LEFT * 10 <= left || thinCount(r2.polygons, FRAG) <= thinCount(r.polygons, frag)) && !(OPTIONS.cracks && OPTIONS.cracks(r2.polygons) > 0 && !OPTIONS.cracks(r.polygons))) { r = r2; left = HEAL_LEFT; frag = FRAG; RETRY.won++; won = true; }
     }
     // lane MP: the first run with its band vertices and their split points made one point (bandSnap; never worse by the
     // mesh round the moved points) takes the first run's place; an exact retry that won stays, unless the snapped
