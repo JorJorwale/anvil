@@ -614,7 +614,9 @@
   // Bi-directional, Cap ends (Arcs / Lines), Construction geometry (Base geometry / Offset geometry). The selection is
   // offset (a click in the graphics area adds or removes an entity); the preview follows every change. Lines and arcs
   // joined end to end go as a chain with sharp corners, one Offset relation and one offset dimension. With nothing
-  // selected in a sketch on a face, the face's outline is offset (as polylines).
+  // selected in a sketch on a face, the face's outline is offset: its edges come in as true lines / arcs / circles On
+  // Edge (convertGeometry) and are offset as chains (an arc stays an arc, its radius changed by the distance); an
+  // outline with an elliptical or free-form edge comes in, and is offset, as line segments (chordGeometry).
   function cmdOffsetEntities() {
     var f = sketch();
     if (!f) return;
@@ -623,13 +625,26 @@
     function faceMode() { return !v.entities.length && (model.length || (f.faceLoops && f.faceLoops.length)); }
     function modelItems() { if (model.length) return model; var fi = sketchFaceIndex(f); return fi == null ? null : [{ kind: 'face', index: fi }]; }
     function opts(extra) { var o = { d: +v.d, reverse: !!v.reverse, chain: !!v.chain, bi: !!v.bi, cap: v.bi && v.cap ? v.capType : '', dims: !!v.dims, base: !!v.baseCons, offset: !!v.offCons }; if (extra) Object.keys(extra).forEach(function (k) { o[k] = extra[k]; }); return o; }
+    // the face itself was not found on the model (it changed since the sketch was made): the outline the sketch
+    // keeps (f.faceLoops, chords) is read as lines / arcs / circles (rfRK, K.loopEntities) and offset as
+    // chains, so an arc stays an arc with its radius changed. It was offset as one polyline per loop, which a cut
+    // writes to the flat DXF as LINEs (rfRH: a polyline's sides are straight edges). Loose entities, as before.
+    function plainCurves(list) { return list.every(function (e) { return e.t === 'line' || e.t === 'arc' || e.t === 'circle'; }); }
     function faceLoopsOffset() {
-      return f.faceLoops.map(function (loop) {
-        var isCcw = K.signedArea(loop) >= 0, sign = (v.reverse ? -1 : 1) * (isCcw ? 1 : -1);
-        var e = { t: 'polyline', pts: K.offsetLoop(loop, sign * Math.abs(+v.d || 0)).map(function (p) { return [Math.round(p[0] * 1e4) / 1e4, Math.round(p[1] * 1e4) / 1e4]; }), closed: true };
-        if (v.offCons) e.construction = true;
-        return e;
-      });
+      var base = K.loopEntities(f.faceLoops);
+      if (!plainCurves(base)) {   // an elliptical or free-form edge: the outline's chords, one polyline per loop
+        faceLoopsOffset.error = null;
+        return f.faceLoops.map(function (loop) {
+          var isCcw = K.signedArea(loop) >= 0, sign = (v.reverse ? -1 : 1) * (isCcw ? 1 : -1);
+          var e = { t: 'polyline', pts: K.offsetLoop(loop, sign * Math.abs(+v.d || 0)).map(function (p) { return [Math.round(p[0] * 1e4) / 1e4, Math.round(p[1] * 1e4) / 1e4]; }), closed: true };
+          if (v.offCons) e.construction = true;
+          return e;
+        });
+      }
+      var r = base.length ? S.offsetSelection({ entities: base, rels: [] }, base.map(function (e, i) { return i; }), opts({ preview: true })) : null;
+      if (!r || !r.ok) { faceLoopsOffset.error = r ? r.error : 'The face outline could not be read.'; return []; }
+      faceLoopsOffset.error = null;
+      return r.entities.map(function (e) { var c = JSON.parse(JSON.stringify(e)); if (v.offCons) c.construction = true; return c; });
     }
     // sketchflow2: the face's edges come in as construction lines / arcs On Edge and the offset is made from them, so
     // it is one chain per loop held by an Offset relation and the offset dimension (as SolidWorks' Offset of a face:
@@ -637,7 +652,10 @@
     function faceOffsetOn(tgt, prev) {
       var its = modelItems();
       if (!its) return null;
-      var geo = convertGeometry(edgeList(its, { inner: true, chain: false })), idx = [];
+      var list = edgeList(its, { inner: true, chain: false }), geo = convertGeometry(list), idx = [];
+      // rfRK: the solver offsets chains of lines and arcs. With an elliptical or free-form edge among them the whole
+      // outline comes in as its chords, so it still is one chain per loop with its Offset relation and dimension.
+      if (!plainCurves(geo)) geo = chordGeometry(list);
       if (!geo.length) return null;
       geo.forEach(function (g) {
         g.construction = true;
@@ -692,9 +710,10 @@
         }
         if (faceMode() && !model.length) {
           var loops = faceLoopsOffset();
+          if (!loops.length) { UI.toast(faceLoopsOffset.error || 'The face outline could not be offset.'); return false; }
           step(function () { loops.forEach(function (e) { f.entities.push(e); }); return { ok: true }; }, true);
           clearPreview(); changed();
-          UI.setStatus('Offset ' + loops.length + ' face loop' + (loops.length === 1 ? '' : 's') + ' by ' + UI.fmtLen(+v.d) + '.');
+          UI.setStatus('Offset ' + (loops[0].t === 'polyline' ? loops.length + ' face loop' + (loops.length === 1 ? '' : 's') : 'the face outline (' + loops.length + ' entit' + (loops.length === 1 ? 'y' : 'ies') + ')') + ' by ' + UI.fmtLen(+v.d) + '.');
           return;
         }
         var dims0 = UI.dimsSnapshot ? UI.dimsSnapshot(f) : null;
@@ -715,16 +734,20 @@
     var pl = UI.activePlane(), m = App.mesh, V = K.vec, loops = f.faceLoops;
     if (!m || !m.faces || !pl || !loops || !loops.length || !App.edges) return null;
     function box(pts) { var b = [Infinity, Infinity, -Infinity, -Infinity]; pts.forEach(function (p) { b[0] = Math.min(b[0], p[0]); b[1] = Math.min(b[1], p[1]); b[2] = Math.max(b[2], p[0]); b[3] = Math.max(b[3], p[1]); }); return b; }
-    var want = box(loops[0]), size = Math.max(1e-9, want[2] - want[0], want[3] - want[1]), best = null, bd = 0.05 * size;
+    var want = box(loops[0]), size = Math.max(1e-9, want[2] - want[0], want[3] - want[1]), best = null, bd = 0.05 * size, inPlane = [];
     m.faces.forEach(function (fc, i) {
       if (!fc || !fc.normal || !fc.centroid || Math.abs(Math.abs(V.dot(fc.normal, pl.n)) - 1) > 1e-6) return;
       if (Math.abs(V.dot(pl.n, V.sub(fc.centroid, pl.origin))) > 1e-6 * Math.max(1, size)) return;
       var pts = [];
       App.edges.forEach(function (e) { if (e.faces.indexOf(i) >= 0) { pts.push(K.to2D(pl, e.a)); pts.push(K.to2D(pl, e.b)); } });
       if (!pts.length) return;
+      inPlane.push(i);
       var b = box(pts), d = Math.max(Math.abs(b[0] - want[0]), Math.abs(b[1] - want[1]), Math.abs(b[2] - want[2]), Math.abs(b[3] - want[3]));
       if (d < bd) { bd = d; best = i; }
     });
+    // rfRK: the outline the sketch keeps is the face as it was when the sketch was made; a part resized since no
+    // longer fits it. With one face in the sketch's plane there is nothing to choose: that is the face.
+    if (best == null && inPlane.length === 1) best = inPlane[0];
     return best;
   }
   UI.sketchFaceIndex = function () { var f = UI.activeSketchFeature(); return f ? sketchFaceIndex(f) : null; };   // test hook
@@ -1022,7 +1045,9 @@
           UI.setStatus('Extended ' + count + ' entit' + (count === 1 ? 'y' : 'ies') + '. Click another, or press ✓ to finish.');
         }
       },
-      groups: [{ title: 'Options', fields: [{ type: 'static', label: 'Mode', value: 'Extend to closest' }] }],
+      // rfRK (sketch-tools report 2026-11-19): no Options group. SolidWorks' Extend PropertyManager is its message and
+      // nothing else; the group here held one static "Mode" row that drew as an empty box.
+      groups: [],
       onChange: function () { }, onOK: function () { }
     });
   }
@@ -1038,7 +1063,8 @@
     var pl = UI.activePlane();
     items.forEach(function (it) {
       if (it.kind === 'face') { faceLoops(it.index, true).forEach(function (loop, k) { if (k === 0 || v.inner) loop.forEach(add); }); return; }
-      if (!v.chain) { if (it.edge.curve != null && App.curves && App.curves[it.edge.curve]) App.curves[it.edge.curve].edges.forEach(add); else add(it.edge); return; }
+      // (rfRK: a chord of an elliptical or free-form edge brings the whole edge, as a circle's chord brings the circle)
+      if (!v.chain) { if (it.edge.curve != null && App.curves && App.curves[it.edge.curve]) App.curves[it.edge.curve].edges.forEach(add); else K.edgeRun(App.edges, it.edge, { mesh: App.mesh }).forEach(add); return; }
       // the loop of the face most nearly in the sketch plane that holds the edge
       var best = null, bd = -1;
       it.edge.faces.forEach(function (fi) { var fc = App.mesh.faces[fi], d = fc && fc.normal ? Math.abs(K.vec.dot(fc.normal, pl.n)) : 0; if (d > bd) { bd = d; best = fi; } });
@@ -1067,11 +1093,23 @@
     function size(l) { var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity]; l.forEach(function (e) { [e.a, e.b].forEach(function (p) { for (var k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], p[k]); mx[k] = Math.max(mx[k], p[k]); } }); }); return Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]); }
     return loops.sort(function (a, b) { return size(b) - size(a); });
   }
-  // sketch entities for model edges: one circle / arc per true curve that lies square to the sketch, else lines
+  // sketch entities for model edges, as SolidWorks converts them (rfRK, engine Kernel.edgeEntities in kernel-sketch.js):
+  // a circular edge is a circle / arc with its true centre and radius (seen at a tilt an ellipse / partial ellipse,
+  // edge on a line), a straight edge a line (collinear pieces joined), an edge of a wall extruded from a sketch ellipse
+  // or spline that ellipse or spline itself, and any other curved edge a spline through its points. Never a polyline:
+  // a polyline entity means straight edges, and a cut through one is written to the flat DXF as LINEs.
   // lane sketchref: each entity carries the model edge it came from as a non-enumerable `_src` (3D: { k: 'edge', a, b }
-  // with a, b at x1 y1 / x2 y2, or { k: 'circle', c, n, r, full }), for UI.attachModelRef
-  function withSrc(e, src) { try { Object.defineProperty(e, '_src', { value: src, enumerable: false, writable: true, configurable: true }); } catch (err) { } return e; }
+  // with a, b at x1 y1 / x2 y2, or { k: 'circle', c, n, r, full }; null: the model has no name for it), for
+  // UI.attachModelRef. keepPieces (Close Sketch to Model): every edge its own line or its circle's arc, nothing joined.
+  function curveOfEdge(e) { var c = e.curve != null && App.curves ? App.curves[e.curve] : null; return c && c.curve ? c.curve : null; }
   function convertGeometry(edges, keepPieces) {
+    var f = UI.activeSketchFeature();
+    return K.edgeEntities(edges, UI.activePlane(), { mesh: App.mesh, allEdges: App.edges, curveOf: curveOfEdge, pieces: !!keepPieces, sources: keepPieces ? null : K.sketchSources(App.model, App.build, f ? f.id : null) });
+  }
+  // The same edges for Offset Entities of a face with an elliptical or free-form edge (faceOffsetOn): one line per chord of
+  // such an edge, one circle / arc per true curve that lies square to the sketch, collinear pieces joined. `_src` as above.
+  function withSrc(e, src) { try { Object.defineProperty(e, '_src', { value: src, enumerable: false, writable: true, configurable: true }); } catch (err) { } return e; }
+  function chordGeometry(edges) {
     var pl = UI.activePlane(), V = K.vec, out = [], seenCurve = {};
     function r6(x) { return Math.round(x * 1e6) / 1e6; }
     function p2(p) { var q = K.to2D(pl, p); return [r6(q[0]), r6(q[1])]; }
@@ -1094,7 +1132,6 @@
       if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-6) return;   // square to the sketch: a point, nothing to draw
       out.push(withSrc({ t: 'line', x1: a[0], y1: a[1], x2: b[0], y2: b[1] }, { k: 'edge', a: e.a.slice(), b: e.b.slice() }));
     });
-    if (keepPieces) return out;   // Close Sketch to Model: edges projected onto one another must not be joined here
     // collinear pieces of one straight edge (a face outline split it) join into one line
     for (var again = true; again;) {
       again = false;
@@ -1191,7 +1228,8 @@
         var r = step(function () {
           geo.concat(rgeo).forEach(function (g, gi) {
             var keys = S.paramNames(g);
-            var dup = f.entities.some(function (o) { return o.t === g.t && keys.every(function (k) { return Math.abs((+o[k] || 0) - g[k]) < 1e-6 * Math.max(1, Math.abs(g[k])); }); });
+            // (a spline's unknowns are its points: compared as geometry, rfRK)
+            var dup = f.entities.some(function (o) { return o.t === g.t && (g.t === 'spline' ? JSON.stringify([o.pts, o.closed || false, o.knots || null]) === JSON.stringify([g.pts, g.closed || false, g.knots || null]) : keys.every(function (k) { return Math.abs((+o[k] || 0) - g[k]) < 1e-6 * Math.max(1, Math.abs(g[k])); })); });
             if (dup) return;
             f.entities.push(g);
             var ar = S.addRelation(f, gi < geo.length ? 'onEdge' : 'fix', [String(f.entities.length - 1)]);   // lane DF2: reference geometry is Fixed
@@ -1209,6 +1247,88 @@
     });
     if (!App.edges || !App.edges.length) UI.setStatus('There is no model to convert yet: Convert Entities projects model edges into the sketch.');
     else if (v.items.length) preview();   // rfMT: the faces / edges selected before the command
+  }
+
+  // ------------------------------------------------------------------ Silhouette Entities
+  // SolidWorks 2018 and later: Sketch tab ▸ Convert Entities ▾ ▸ Silhouette Entities. Entities to Silhouette: the
+  // bodies picked in the graphics area (a click on a body adds it, a second takes it out); External silhouette: on,
+  // the outer outline only; off, the openings seen through the bodies too. The outline of the bodies seen along the
+  // sketch plane's normal comes into the sketch as lines, arcs and circles (a circular edge seen square on keeps its
+  // true centre and radius; at a tilt it is a partial ellipse; the side of a round a line), engine
+  // Kernel.silhouetteEntities (rfRK). A silhouette is no edge of the model, so the entities are held Fixed (as
+  // converted reference geometry is): the sketch is Fully Defined and does not follow a later change of the model.
+  function cmdSilhouetteEntities() {
+    var f = sketch();
+    if (!f) return;
+    var nb = bodyCount(), v = { bodies: [], external: true }, last = { key: null, res: null };
+    (UI.selection ? UI.selection() : []).concat([App.sel]).forEach(function (s) {
+      var b = s && s.kind === 'body' ? s.index : s && s.kind === 'face' && App.mesh && App.mesh.faces[s.index] ? (App.mesh.faces[s.index].body || 0) : -1;
+      if (b >= 0 && v.bodies.indexOf(b) < 0) v.bodies.push(b);
+    });
+    if (!v.bodies.length && nb === 1) v.bodies.push(0);   // one body: nothing to choose
+    function bodyCount() { var n = 0; if (App.mesh && App.mesh.faces) App.mesh.faces.forEach(function (fc) { n = Math.max(n, (fc.body || 0) + 1); }); return n; }
+    function name(b) { return UI.bodyName ? UI.bodyName(b) : 'Body' + (b + 1); }
+    function result() {
+      var key = v.bodies.join() + '|' + v.external;
+      if (last.key !== key) {
+        last.key = key;
+        try { last.res = v.bodies.length ? K.silhouetteEntities(App.mesh, UI.activePlane(), { bodies: v.bodies, external: !!v.external, edges: App.edges, curveOf: curveOfEdge, sources: K.sketchSources(App.model, App.build, f.id) }) : { ok: false, entities: [], error: 'Select the bodies to take the silhouette of.' }; }
+        catch (e) { last.res = { ok: false, entities: [], error: 'The silhouette could not be found: ' + e.message }; }
+      }
+      return last.res;
+    }
+    function preview() {
+      UI.sketchFeedbackClear();
+      var r = result();
+      App.tempEntities = r.ok ? r.entities : [];
+      UI.updateTemp();
+      UI.setStatus(r.ok ? 'Silhouette: ' + r.entities.length + ' entit' + (r.entities.length === 1 ? 'y' : 'ies') + ' in ' + r.loops.length + ' loop' + (r.loops.length === 1 ? '' : 's') + '.' : r.error);
+    }
+    UI.openPM({
+      title: 'Silhouette Entities', icon: 'silhouette', values: v,
+      message: 'Select the bodies whose outline, seen square to the sketch plane, comes into the sketch.',
+      command: {
+        ownHover: true,
+        onSketchMove: function () { },
+        onSketchPoint: function (uv, mx, my) {
+          var fc = UI.pickFace ? UI.pickFace(mx, my) : null;
+          if (!fc || fc.index == null || !App.mesh.faces[fc.index]) { UI.setStatus('Click a body to take its silhouette.'); return; }
+          var b = App.mesh.faces[fc.index].body || 0, k = v.bodies.indexOf(b);
+          if (k >= 0) v.bodies.splice(k, 1); else v.bodies.push(b);
+          UI.renderPM(); preview();
+        }
+      },
+      groups: [{ title: 'Entities to Silhouette', fields: [
+        { type: 'pick', icon: 'silhouette', placeholder: 'Select bodies…', value: function (x) { return x.bodies.length ? x.bodies.length + ' bod' + (x.bodies.length > 1 ? 'ies' : 'y') : ''; },
+          items: function (x) { return x.bodies.map(function (b) { return { label: name(b) }; }); },
+          onRemove: function (x, i) { x.bodies.splice(i, 1); UI.renderPM(); preview(); }, onClear: function (x) { x.bodies.length = 0; UI.renderPM(); preview(); } },
+        { type: 'check', label: 'External silhouette', key: 'external' }
+      ] }],
+      onChange: preview,
+      okBlocked: function () { return v.bodies.length ? '' : 'Select the bodies to take the silhouette of.'; },
+      onOK: function () {
+        var res = result(), n = 0;
+        if (!res.ok) { UI.toast(res.error); return false; }
+        var r = step(function () {
+          res.entities.forEach(function (g0) {
+            var g = JSON.parse(JSON.stringify(g0)), keys = S.paramNames(g);
+            var dup = f.entities.some(function (o) { return o.t === g.t && (g.t === 'spline' ? JSON.stringify([o.pts, o.closed || false, o.knots || null]) === JSON.stringify([g.pts, g.closed || false, g.knots || null]) : keys.every(function (k) { return Math.abs((+o[k] || 0) - g[k]) < 1e-6 * Math.max(1, Math.abs(g[k])); })); });
+            if (dup) return;
+            f.entities.push(g);
+            var ar = S.addRelation(f, 'fix', [String(f.entities.length - 1)]);
+            if (!ar.ok) throw new Error(ar.error);
+            n++;
+          });
+          return n ? { ok: true } : { ok: false, error: 'That silhouette is already in the sketch.' };
+        }, true);
+        if (!r.ok) { UI.toast(r.error); return false; }
+        clearPreview(); changed();
+        UI.setStatus('Silhouette: ' + n + ' entit' + (n === 1 ? 'y' : 'ies') + ' (Fixed). ' + (App.sketchState ? S.STATUS_TEXT[App.sketchState.status] + '.' : ''));
+      },
+      onCancel: clearPreview
+    });
+    if (!App.mesh || !App.mesh.faces || !App.mesh.faces.length) UI.setStatus('There is no body yet: Silhouette Entities projects the outline of bodies into the sketch.');
+    else preview();
   }
 
   // ------------------------------------------------------------------ Move / Copy / Rotate / Scale / Stretch Entities
@@ -2332,6 +2452,7 @@
   UI.cmdSketchFillet = cmdSketchFillet; UI.cmdSketchChamfer = cmdSketchChamfer;
   UI.cmdOffsetEntities = cmdOffsetEntities; UI.cmdTrimEntities = cmdTrimEntities; UI.cmdExtendEntities = cmdExtendEntities;
   UI.cmdConvertEntities = cmdConvertEntities; UI.cmdIntersectionCurve = cmdIntersectionCurve; UI.cmdDynamicMirror = cmdDynamicMirror;
+  UI.cmdSilhouetteEntities = cmdSilhouetteEntities;   // rfRK
   UI.cmdSketchPattern = cmdSketchPattern; UI.cmdCircularSketchPattern = cmdCircularSketchPattern;
   UI.cmdMoveEntities = function () { transformTool('move'); }; UI.cmdCopyEntities = function () { transformTool('copy'); };
   UI.cmdRotateEntities = function () { transformTool('rotate'); }; UI.cmdScaleEntities = function () { transformTool('scale'); };

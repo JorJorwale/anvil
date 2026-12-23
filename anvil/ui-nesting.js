@@ -346,7 +346,12 @@
         if (!res.placed) { UI.toast('No part fits on the sheet.'); rerender(); return false; }
         var model = nestModel(res, v), msg = 'Nest: ' + summary() + '.';
         var pre = App.mode === 'sketch' && UI.exitSketch ? Promise.resolve(UI.exitSketch()) : Promise.resolve();
+        // rfRK: Exit Sketch was refused (UI.sketchExitGuard: its toast says why) and the sketch stays open. The nest
+        // must not load its model over it (it asked to save, then replaced the part with the sketch still being
+        // edited): the Nest PropertyManager stays, for ✓ again once the sketch can be left.
+        if (App.mode === 'sketch') return false;
         return pre.then(function () {
+          if (App.mode === 'sketch') return null;
           return new Promise(function (resolve) {
             var go = function () { UI.loadModel(model).then(function (b) { UI.setStatus(msg); resolve(b); }, function (e) { UI.toast((e && e.message) || String(e)); resolve(null); }); };
             if (UI.confirmDiscard) UI.confirmDiscard(null, go); else go();

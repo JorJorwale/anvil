@@ -1164,7 +1164,13 @@ if (typeof UI !== 'undefined') (function (UI) {
     // become Coincidents (SketchSolver.mirrorAxisJoins), so the copy keeps its shape, as SolidWorks' shared points do
     var gone0 = ents.map(function (s) { return s.index; }), joins = [];
     if (window.SketchSolver && SketchSolver.mirrorAxisJoins) gone0.forEach(function (i) { SketchSolver.mirrorAxisJoins(f, i).forEach(function (r) { joins.push(r); }); });
+    // rfRK: a Sketch Fillet (or Chamfer) deleted leaves its virtual sharp and the dimensions on it, as SolidWorks does;
+    // the one dimension that goes is the fillet's own radius. The status says so (the sketch-flow report of 2026-11-19
+    // read "with 1 dimension" as the corner's dimension lost).
+    var sharpDims = 0;
+    gone0.forEach(function (i) { sharpDims += sharpDimsLeft(f, i, gone0); });
     var out = deleteSelection0.apply(this, arguments);
+    if (UI.sketchFeedbackClear) UI.sketchFeedbackClear();   // the name tag by the pointer ("Arc") named what is gone
     var g = UI.activeSketchFeature() || f, gone = n0[0] - g.entities.length, added = 0;
     if (gone > 0 && joins.length && g === f) {
       var shift = function (r) {
@@ -1186,10 +1192,35 @@ if (typeof UI !== 'undefined') (function (UI) {
       var dd = n0[2] - (g.dims || []).length, rr = n0[1] - (g.rels || []).length + added, extra = [];
       if (dd > 0) extra.push(dd + ' dimension' + (dd > 1 ? 's' : ''));
       if (rr > 0) extra.push(rr + ' relation' + (rr > 1 ? 's' : ''));
-      UI.setStatus('Deleted ' + names + (extra.length ? ' with ' + extra.join(' and ') + ' on ' + (gone > 1 ? 'them' : 'it') : '') + '. ' + (added ? 'The mirrored copy keeps its ' + added + ' join' + (added > 1 ? 's' : '') + ' (Coincident). ' : '') + (App.sketchState && window.SketchSolver ? SketchSolver.STATUS_TEXT[App.sketchState.status] + '.' : ''));
+      UI.setStatus('Deleted ' + names + (extra.length ? ' with ' + extra.join(' and ') + ' on ' + (gone > 1 ? 'them' : 'it') : '') + '. ' + (sharpDims ? 'The ' + (sharpDims > 1 ? sharpDims + ' dimensions' : 'dimension') + ' on the virtual sharp stay' + (sharpDims > 1 ? '' : 's') + '. ' : '') + (added ? 'The mirrored copy keeps its ' + added + ' join' + (added > 1 ? 's' : '') + ' (Coincident). ' : '') + (App.sketchState && window.SketchSolver ? SketchSolver.STATUS_TEXT[App.sketchState.status] + '.' : ''));
     }
     return out;
   };
+  // the dimensions (distance / angle relations with a value) on the virtual sharp of fillet arc / chamfer line i of
+  // sketch f that stay when i is deleted: the sharp is the construction point Coincident with the two entities i joins
+  // (Tangent to the arc, or end to end with the chamfer line). gone: the entities being deleted.
+  function sharpDimsLeft(f, i, gone) {
+    var E = f.entities, e = E[i], rels = f.rels || [], sides = {}, n = 0;
+    if (!e || (e.t !== 'arc' && e.t !== 'line')) return 0;
+    rels.forEach(function (r) {
+      if (!r.refs || r.refs.length !== 2) return;
+      var a = String(r.refs[0]), b = String(r.refs[1]), ea = +a.split('.')[0], eb = +b.split('.')[0];
+      if (r.type === 'tangent' && e.t === 'arc' && (ea === i || eb === i)) sides[ea === i ? eb : ea] = 1;
+      if (r.type === 'coincident' && (ea === i) !== (eb === i) && a.indexOf('.') > 0 && b.indexOf('.') > 0) sides[ea === i ? eb : ea] = 1;
+    });
+    E.forEach(function (p, k) {
+      if (!p || p.t !== 'point' || !p.sharp || gone.indexOf(k) >= 0) return;
+      var on = 0, key = String(k);
+      rels.forEach(function (r) { if (r.type === 'coincident' && r.refs.length === 2 && r.refs.map(String).indexOf(key) >= 0) { var o = String(r.refs[0]) === key ? String(r.refs[1]) : String(r.refs[0]); if (sides[o] && gone.indexOf(+o) < 0) on++; } });
+      if (on < 2) return;
+      rels.forEach(function (r) {
+        if (r.v == null || (r.type !== 'distance' && r.type !== 'angle') || r.refs.map(String).indexOf(key) < 0) return;
+        if (r.refs.some(function (x) { var q = +String(x).split('.')[0]; return gone.indexOf(q) >= 0; })) return;
+        n++;
+      });
+    });
+    return n;
+  }
   function deleteSelection0() {
     var list = selection();
     if (App.mode === 'sketch' && list.length && list.every(isSketchItem) && (list.length > 1 || list[0].kind === 'sketchPoint')) {

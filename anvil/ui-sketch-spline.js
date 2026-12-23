@@ -9,8 +9,10 @@
 //                   { t: 'spline', pts, closed?, tans?, local?, showCurvature? }.
 //   Ellipse         centre, the end of the major axis, a point that sets the minor radius (its distance from the
 //                   major axis). Entity { t: 'ellipse', cx, cy, rx, ry, rot } (rx the major radius, rot in degrees).
-//   Partial Ellipse centre, major axis end, the start point (it also sets the minor radius), then round to the end
-//                   point: the arc runs the way the mouse went. { t: 'pellipse', …, a0, a1 } (parameter angles, °).
+//   Partial Ellipse centre, major axis end, the start point (the ellipse passes through it, which sets the minor
+//                   radius: rfRK; beyond the major radius along the axis its distance from the axis, as before), then
+//                   round to the end point: the arc runs the way the mouse went. { t: 'pellipse', …, a0, a1 }
+//                   (parameter angles, °).
 (function () {
   'use strict';
   if (typeof UI === 'undefined') return;
@@ -36,7 +38,7 @@
     spline: 'Click to place each spline point. Double-click, right-click or <b>Esc</b> ends the spline; click its first point to close it.',
     styleSpline: 'Click to place each control vertex: the curve runs through the first and the last, tangent to the control polygon there. It ends at degree + 1 vertices; a double-click, right-click or <b>Esc</b> ends it sooner.',
     ellipse: 'Click the center, then the end of the major axis, then a point for the minor axis.',
-    pellipse: 'Click the center, then the end of the major axis, then the start point (it sets the minor axis); move round the ellipse and click the end point.',
+    pellipse: 'Click the center, then the end of the major axis, then the start point (the ellipse passes through it); move round the ellipse and click the end point.',
     parabola: 'Click the focus, then the apex (the parabola opens towards the focus), then the start point and the end point on it.',   // rfAS
     conic: 'Click the start point, the end point, then the top vertex (where the end tangents meet); move to set rho and click.'   // rfAS
   };
@@ -144,14 +146,19 @@
   };
 
   // ------------------------------------------------------------------ Ellipse / Partial Ellipse tools
-  // centre c, major axis end a, and a point q: the minor radius is q's distance from the major axis
-  function ellipseFrom(c, a, q) {
+  // centre c, major axis end a, and a point q: the minor radius is q's distance from the major axis.
+  // through (Partial Ellipse, rfRK): q is the arc's start point, so the ellipse passes through it, as SolidWorks draws
+  // it: ry = |ly| / sqrt(1 - (lx / rx)^2). It was q's distance from the axis, and the arc then started at q's parameter
+  // angle, off the click (centre (1,1), major end (2.5,1), click (2,1.5): start at (1.83,1.42)). A point at or beyond
+  // the major radius along the axis has no such ellipse: its distance from the axis, as before.
+  function ellipseFrom(c, a, q, through) {
     var dx = a[0] - c[0], dy = a[1] - c[1], rx = Math.hypot(dx, dy);
     if (rx < 1e-12) return null;
     var e = { t: 'ellipse', cx: c[0], cy: c[1], rx: clean(rx), ry: clean(rx), rot: clean(Math.atan2(dy, dx) / D2R) };
     if (q) {
-      var ux = dx / rx, uy = dy / rx, lx = (q[0] - c[0]) * ux + (q[1] - c[1]) * uy, ly = -(q[0] - c[0]) * uy + (q[1] - c[1]) * ux;
-      e.ry = clean(Math.max(Math.abs(ly), rx * 1e-6));
+      var ux = dx / rx, uy = dy / rx, lx = (q[0] - c[0]) * ux + (q[1] - c[1]) * uy, ly = -(q[0] - c[0]) * uy + (q[1] - c[1]) * ux, ry = Math.abs(ly), kx = lx / rx;
+      if (through && Math.abs(kx) < 1 - 1e-9) ry = ry / Math.sqrt(1 - kx * kx);
+      e.ry = clean(Math.max(ry, rx * 1e-6));
       e.u = Math.atan2(ly / e.ry, lx / e.rx);   // q's parameter angle (radians; not stored)
     }
     return e;
@@ -202,7 +209,7 @@
   UI.sketchFreeHooks.pellipse = {
     steps: function () { return 4; },
     entities: function (all, st) {
-      var e = ellipseFrom(all[0], all[1], all[2]);
+      var e = ellipseFrom(all[0], all[1], all[2], true);
       if (!e) return [];
       if (all.length < 4) { st.pelSweep = 0; st.pelLast = null; return [tidyEllipse(normalizeEllipse(e))]; }
       // the arc runs from the start point round the way the mouse moves (accumulated, so it may pass 180°)
@@ -224,7 +231,8 @@
       return false;
     },
     readout: function (pts, p, n) {
-      if (pts.length < 3) return UI.sketchFreeHooks.ellipse.readout(pts, p, n);
+      if (pts.length < 2) return UI.sketchFreeHooks.ellipse.readout(pts, p, n);
+      if (pts.length === 2) { var e = ellipseFrom(pts[0], pts[1], p, true); return e ? 'R1 ' + n(Math.max(e.rx, e.ry), 2) + '   R2 ' + n(Math.min(e.rx, e.ry), 2) : ''; }
       return 'A ' + n(Math.abs((App.toolState && App.toolState.pelSweep) || 0) / D2R, 1) + '°';
     }
   };
@@ -244,7 +252,7 @@
       liveValues: function (p) {
         var st = App.toolState, pts = st.pts, c = pts[0];
         if (pts.length === 1) return { r: Math.hypot(p[0] - c[0], p[1] - c[1]), ang: angDeg([p[0] - c[0], p[1] - c[1]]) };
-        if (pts.length === 2) return { ry: minorOf(c, pts[1], p) };
+        if (pts.length === 2) { var le = tool === 'pellipse' ? ellipseFrom(c, pts[1], p, true) : null; return { ry: le ? le.ry : minorOf(c, pts[1], p) }; }
         return { sweep: Math.abs(st.pelSweep || 0) / D2R };
       },
       typedPoint: function (cur, v) {
@@ -260,11 +268,17 @@
         if (pts.length === 2) {
           if (v.ry == null) return cur;
           var lx = (cur[0] - c[0]) * ux + (cur[1] - c[1]) * uy, ly = -(cur[0] - c[0]) * uy + (cur[1] - c[1]) * ux, sg = ly < 0 ? -1 : 1;
+          if (tool === 'pellipse') {
+            // the start point: on the ellipse of the typed minor radius, toward the cursor (rfRK: the ellipse passes through it)
+            var tu = Math.atan2(ly / v.ry, lx / rx);
+            if (Math.abs(Math.sin(tu)) < 1e-6) tu = sg * Math.PI / 2;
+            return [clean(c[0] + ux * rx * Math.cos(tu) - uy * v.ry * Math.sin(tu)), clean(c[1] + uy * rx * Math.cos(tu) + ux * v.ry * Math.sin(tu))];
+          }
           // on the cursor's side of the major axis, at the typed distance from it (where the cursor is along it)
           return [clean(c[0] + ux * lx - uy * sg * v.ry), clean(c[1] + uy * lx + ux * sg * v.ry)];
         }
         if (tool !== 'pellipse' || pts.length !== 3 || v.sweep == null) return cur;
-        var e = ellipseFrom(c, b, pts[2]);
+        var e = ellipseFrom(c, b, pts[2], true);
         if (!e) return cur;
         // the end at the typed sweep from the start, the way the mouse went (counter-clockwise when it has not moved)
         var sw = (st.pelSweep || 0) < 0 ? -v.sweep * D2R : v.sweep * D2R, u = e.u + sw, ry = e.ry;

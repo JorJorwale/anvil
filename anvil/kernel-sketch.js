@@ -902,6 +902,10 @@
   }
 
   // Chain open segments (lines, arcs, open polylines) into closed loops by matching endpoints.
+  // rfRK: key2 is a grid of 1e-4: two ends of one corner that lie on either side of a cell's border (a line to 2.09375,
+  // every odd 1/32 in, and an arc computed to 2.0937499999) had two names and the contour was open. Where no end has the
+  // corner's own name, the nearest one within half a cell (CHAIN_TOL: what always has one name inside a cell) is taken.
+  var CHAIN_TOL = 5e-5;
   function chainSegments(chains) {
     var loops = [], warnings = [];
     var used = chains.map(function () { return false; });
@@ -918,14 +922,15 @@
       var startKey = key2(pts[0]);
       var guard = 0, closed = false;
       while (guard++ < chains.length + 1) {
-        var endKey = key2(pts[pts.length - 1]);
+        var end = pts[pts.length - 1], endKey = key2(end);
         if (endKey === startKey && pts.length > 2) { closed = true; break; }
-        var cands = (byKey[endKey] || []).filter(function (i) { return !used[i]; });
-        if (!cands.length) break;
-        var ni = cands[0];
+        var cands = (byKey[endKey] || []).filter(function (i) { return !used[i]; }), nb = cands.length ? null : nearEnd(end, pts);
+        if (nb && nb.start) { closed = true; break; }
+        if (!cands.length && !nb) break;
+        var ni = nb ? nb.i : cands[0];
         used[ni] = true;
         var next = chains[ni];
-        if (key2(next[0]) !== endKey) next = next.slice().reverse();
+        if (nb ? nb.rev : key2(next[0]) !== endKey) next = next.slice().reverse();
         pts = pts.concat(next.slice(1));
       }
       if (closed) {
@@ -937,6 +942,21 @@
       }
     }
     return { loops: loops, warnings: warnings };
+    // the nearest end in the cells round p's: { start: true } (the contour's own first point), { i, rev } or null
+    function nearEnd(p, pts) {
+      var best = null, bd = CHAIN_TOL, cx = Math.round(p[0] * 1e4), cy = Math.round(p[1] * 1e4), q = pts[0];
+      if (pts.length > 2 && Math.hypot(q[0] - p[0], q[1] - p[1]) <= bd) { bd = Math.hypot(q[0] - p[0], q[1] - p[1]); best = { start: true }; }
+      for (var dx = -1; dx <= 1; dx++) for (var dy = -1; dy <= 1; dy++) {
+        if (dx || dy) (byKey[(cx + dx) + ',' + (cy + dy)] || []).forEach(function (i) {
+          if (used[i]) return;
+          [0, 1].forEach(function (k) {
+            var e = chains[i][k ? chains[i].length - 1 : 0], d = Math.hypot(e[0] - p[0], e[1] - p[1]);
+            if (d < bd || (d === bd && !best)) { bd = d; best = { i: i, rev: !!k }; }
+          });
+        });
+      }
+      return best;
+    }
   }
   // lane CV: an open contour whose two ends both lie on the sketch's other geometry (a line across a rectangle, used
   // with Selected Contours) splits a region: it is not an ignored open contour, so it gives no warning
@@ -1183,11 +1203,17 @@
   }
   // loop.fseg (see sketchProfile): segment i -> i+1 lies on free curve k when both ends are consecutive samples of it
   function freeSegments(pts, free) {
-    var n = pts.length, out = null;
-    for (var i = 0; i < n; i++) {
-      var ka = key2(pts[i]), kb = key2(pts[(i + 1) % n]);
+    var n = pts.length, out = null, keys = new Array(n), more = new Array(n), i;
+    for (i = 0; i < n; i++) keys[i] = key2(pts[i]);
+    for (i = 0; i < n; i++) {
+      var i1 = (i + 1) % n;
       for (var k = 0; k < free.length; k++) {
-        var F = free[k], ia = F.keys[ka], ib = F.keys[kb];
+        // (the cells next door are asked only for the end of a piece whose other end is the curve's own point: every
+        // point of the loop was asked four more names, and a sketch of 300 half ellipses built a quarter slower)
+        var F = free[k], ia = F.keys[keys[i]], ib = F.keys[keys[i1]];
+        if (ia == null && ib == null && F.n > 2) continue;
+        if (ia == null) ia = nextIndex(F, i);
+        if (ib == null) ib = nextIndex(F, i1);
         if (ia == null || ib == null) continue;
         var pa = F.par[ia], pb = F.par[ib];
         if (Math.abs(ia - ib) !== 1) {
@@ -1200,6 +1226,17 @@
       }
     }
     return out;
+    // rfRK: a corner on a cell's border (chainSegments) may be the neighbour's end, a hair into the next cell
+    function nextKeys(p, k) {
+      var l = [];
+      for (var x = -1; x <= 1; x += 2) for (var y = -1; y <= 1; y += 2) { var q = key2([p[0] + x * 2e-6, p[1] + y * 2e-6]); if (q !== k && l.indexOf(q) < 0) l.push(q); }
+      return l;
+    }
+    function nextIndex(F, j) {
+      var l = more[j] || (more[j] = nextKeys(pts[j], keys[j])), v = null;
+      for (var q = 0; v == null && q < l.length; q++) v = F.keys[l[q]];
+      return v;
+    }
   }
 
   // ------------------------------------------------------------------ regions: the faces of the sketch's planar arrangement
@@ -4490,7 +4527,15 @@
         var angs = bestC.on.map(function (q) { var w = sub(q, bestC.c); return Math.atan2(dot(w, y), dot(w, x)); }).sort(function (p, q) { return p - q; }), gap = -1, gi = 0;
         for (var j = 0; j < angs.length; j++) { var nx = j + 1 < angs.length ? angs[j + 1] : angs[0] + 2 * Math.PI; if (nx - angs[j] > gap) { gap = nx - angs[j]; gi = j; } }
         if (angs.length < 2) res.full = true;
-        else { res.a0 = gi + 1 < angs.length ? angs[gi + 1] : angs[0]; res.a1 = angs[gi]; while (res.a1 <= res.a0) res.a1 += 2 * Math.PI; }
+        else {
+          res.a0 = gi + 1 < angs.length ? angs[gi + 1] : angs[0]; res.a1 = angs[gi]; while (res.a1 <= res.a0) res.a1 += 2 * Math.PI;
+          // rfRK: the vertices the arc ends at (resolveSketchRefs joins the entities that end at one vertex)
+          res.ends = [res.a0, res.a1].map(function (u) {
+            var b = null, bd = Infinity;
+            bestC.on.forEach(function (q) { var w = sub(q, bestC.c), d = Math.abs(Math.sin((Math.atan2(dot(w, y), dot(w, x)) - u) / 2)); if (d < bd) { bd = d; b = q; } });
+            return b;
+          });
+        }
       }
       return res;
     }
@@ -4677,12 +4722,71 @@
   }
   K.sketchSolver = solver;
 
+  // rfRK: converted edges that end at one vertex of the model end at one point: a curve cut by a later feature meets its
+  // neighbour where the two true curves cross, a chord's height away from the mesh vertex (the rfRK block below:
+  // joinPair). found: [{ rel, ext, ent, np (its parameters now, changed in place), g }]. A converted ellipse or spline has no
+  // reference: one that ends beside the entity (within what a chord can be off) and at no other's end is its neighbour,
+  // and is added to found when its end moves.
+  function joinRefEnds(f, found, pl) {
+    var to2D = K.to2D, L = [], join = _.joinPair, endP = _.endPoint, near = function (a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+    if (!join || !(f.entities || []).some(function (e) { return e && (e.t === 'arc' || e.t === 'pellipse' || e.t === 'spline'); })) return;
+    found.forEach(function (h) {
+      var vs = h.ext ? null : h.g.k === 'edge' ? [h.g.a, h.g.b] : h.g.k === 'circle' ? h.g.ends : null, t = h.ent.t;
+      if (!vs || (t !== 'line' && t !== 'arc' && t !== 'pellipse')) return;
+      var c = JSON.parse(JSON.stringify(h.ent));
+      Object.keys(h.np).forEach(function (k) { c[k] = h.np[k]; });
+      h.now = [endP(h.ent, 0), endP(h.ent, 1)];
+      _.tagEnds(c, to2D(pl, vs[0]), to2D(pl, vs[1]), vs[0], vs[1]);
+      h.c = c; L.push(h);
+    });
+    if (!L.length) return;
+    _.joinEnds(L.map(function (h) { return h.c; }));
+    // the neighbours that do not follow the model
+    var free = [];
+    f.rels.forEach(function (r) {
+      var e = r && r.type === 'onEdge' && !r.mref && !r.suppressed ? f.entities[+r.refs[0]] : null;
+      if (e && (e.t === 'pellipse' || e.t === 'arc' || e.t === 'spline') && endP(e, 0)) free.push({ rel: r, ent: e, c: JSON.parse(JSON.stringify(e)), free: true });
+    });
+    // (twins: the same edge converted twice, as a face offset a second time has its bases. One lies on the other, so it
+    // is no other edge's corner: counted as one, every base line of the second offset went back to its mesh vertex,
+    // .0001 off the ellipse it ends on, at the next rebuild or undo)
+    function v3same(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 2e-6; }
+    function twins(a, b) { return a.c.t === b.c.t && ((v3same(a.c._v[0], b.c._v[0]) && v3same(a.c._v[1], b.c._v[1])) || (v3same(a.c._v[0], b.c._v[1]) && v3same(a.c._v[1], b.c._v[0]))); }
+    function freeTwins(a, b) { return a.c.t === b.c.t && [0, 1].every(function (j) { var p = endP(a.c, j), q0 = endP(b.c, 0), q1 = endP(b.c, 1); return near(p, q0) < 1e-6 || near(p, q1) < 1e-6; }); }
+    if (free.length) L.forEach(function (h) {
+      [0, 1].forEach(function (k) {
+        var P = to2D(pl, h.c._v[k]);
+        if (L.some(function (o) { return o !== h && !twins(o, h) && o.c._v.some(function (v) { return v3same(v, h.c._v[k]); }); })) return;
+        var best = null, bk = 0, bd = Infinity;
+        free.forEach(function (o) {
+          [0, 1].forEach(function (j) {
+            var E = endP(o.c, j), d = near(E, P), size = o.c.r || o.c.rx || near(endP(o.c, 0), endP(o.c, 1));
+            if (d < bd && d < 0.03 * size && d < 0.25 * near(endP(h.c, 0), endP(h.c, 1))) { bd = d; best = o; bk = j; }
+          });
+        });
+        if (!best) return;
+        // (an end another entity already meets is that one's corner)
+        var E = endP(best.c, bk);
+        var same = L.filter(function (o) { return o !== h && twins(o, h); }).map(function (o) { return o.ent; }).concat(free.filter(function (o) { return o !== best && freeTwins(o, best); }).map(function (o) { return o.ent; }));
+        if (f.entities.some(function (e, i) { return e !== h.ent && e !== best.ent && same.indexOf(e) < 0 && !e.construction === !h.ent.construction && [0, 1].some(function (j) { var q = endP(e, j); return q && near(q, E) < 1e-6; }); })) return;
+        join(h.c, k, best.c, bk);
+      });
+    });
+    L.forEach(function (h) { Object.keys(h.np).forEach(function (k) { h.np[k] = h.c[k]; }); });
+    free.forEach(function (o) {
+      var np = {};
+      (o.c.t === 'spline' ? [] : ['a0', 'a1']).forEach(function (k) { np[k] = o.c[k]; });
+      if (o.c.t === 'spline') { if (JSON.stringify(o.c.pts) === JSON.stringify(o.ent.pts)) return; o.ent.pts = o.c.pts; }
+      found.push({ rel: o.rel, ext: null, ent: o.ent, np: np, spl: o.c.t === 'spline' });
+    });
+  }
+
   // resolveSketchRefs(f, plane, bodies) -> null (f has no model references) | { changed, moved, dangling: [rel index],
   // warning? }: f's reference entities moved to where the model has their edges / vertices now, f solved (in place)
   function resolveSketchRefs(f, pl, bodies) {
     var rels = f && f.rels;
     if (!rels || !rels.some(function (r) { return r && r.mref; })) return null;
-    var changed = false, moved = false, dangling = [], S = solver();
+    var changed = false, moved = false, dangling = [], S = solver(), found = [];
     rels.forEach(function (rel, i) {
       if (!rel || !rel.mref || rel.suppressed) return;
       // lane sketchref2: a relation to the model geometry itself (refs 'M'): rel.ext is that geometry in the sketch
@@ -4699,8 +4803,12 @@
       else if (g.k === 'edge') rel.mref.at = (g.at || scale(add(g.a, g.b), 0.5)).map(r9);
       else if (g.k === 'xcurve') rel.mref.at = g.at.map(r9);
       else { rel.mref.c = g.c.map(r9); rel.mref.r = r9(g.r); }
-      var keys = Object.keys(np);
-      if (keys.every(function (k) { return Math.abs((+ent[k] || 0) - np[k]) < 1e-9; })) return;
+      found.push({ rel: rel, ext: ext, ent: ent, np: np, g: g });
+    });
+    joinRefEnds(f, found, pl);
+    found.forEach(function (h) {
+      var rel = h.rel, ext = h.ext, ent = h.ent, np = h.np, keys = Object.keys(np);
+      if (!h.spl && keys.every(function (k) { return Math.abs((+ent[k] || 0) - np[k]) < 1.5e-9; })) return;
       keys.forEach(function (k) { ent[k] = np[k]; });
       if (!ext) rel.at = ent.t === 'point' ? [ent.x, ent.y] : (S ? S.paramNames(ent) : keys).map(function (nm) { return ent[nm]; });
       changed = moved = true;
@@ -4720,5 +4828,1474 @@
     return (e && T[e.t] || 'Entity') + (i + 1);
   }
   K.modelRefFor = modelRefFor; K.resolveModelRef = resolveModelRef; K.resolveSketchRefs = resolveSketchRefs;
+  K.circleEllipse = circleEllipse;   // rfRK: Convert / Silhouette Entities bring a tilted model circle in the same way
   _.resolveSketchRefs = resolveSketchRefs;
+})(Kernel, Kernel._);
+// ---- rfRK (local-2026-12-22a, lane sketch): model edges as true sketch curves ------------------------------------
+// Convert Entities, Offset Entities of a face and Silhouette Entities bring model edges into a sketch. A mesh edge is a
+// chord; what the sketch gets is the curve the chord stands for, as SolidWorks gives it: a circle / arc for a circular
+// edge (exact centre and radius, from Kernel.curveEdges' record), an ellipse / partial ellipse for a circle seen at a
+// tilt, a line for a straight edge, and a spline through the vertices for anything else. A polyline is never made: a
+// polyline entity means straight edges (rfRH), so a cut through one is written to the flat DXF as LINEs.
+//   Kernel.edgeEntities(edges, plane, opts) -> [entity]     edges: Kernel.bodyEdges items
+//   Kernel.loopEntities(loops, opts) -> [entity]            loops: closed 2D point loops (a face outline)
+//   Kernel.edgeRun(allEdges, edge, opts) -> [edge]          the whole model edge one chord stands for
+//   Kernel.silhouetteEntities(mesh, plane, opts) -> { ok, entities, loops, error }
+// Which chords are of one curve: an edge with a true plane face (csg.js polygon.planar, OpenCascade's face ids) and no
+// curved one is a straight edge and always a line of its own; the others are chained end to end and read by shape
+// (curveRuns): collinear chords are one line, three or more chords on one circle within 1e-6 an arc, six or more on one
+// ellipse a (partial) ellipse, and what is left over between them a spline through the vertices when the chords are
+// known to be of a curved face (two or more), or look like a curve's (four or more of like length turning one small
+// angle at a time, as the DXF writer's fitSplineRuns asks) on a mesh nobody knows anything about.
+(function (K, _) {
+  'use strict';
+  function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+  function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+  function len(a) { return Math.sqrt(dot(a, a)); }
+  function scale(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
+  function add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+  function crs(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+  function unit(a) { var l = len(a); return l > 1e-15 ? scale(a, 1 / l) : [0, 0, 0]; }
+  function d2(a, b) { return Math.hypot(b[0] - a[0], b[1] - a[1]); }
+  function r6(x) { var q = Math.round(x * 1e6) / 1e6; return q === 0 ? 0 : q; }
+  var DEG = 180 / Math.PI, TAU = 2 * Math.PI, MAX_STEP = 25 * Math.PI / 180 + 1e-9;
+  function withSrc(e, src) { try { Object.defineProperty(e, '_src', { value: src || null, enumerable: false, writable: true, configurable: true }); } catch (err) { } return e; }
+
+  // what the model knows about mesh face fi: 'plane' (a true plane face), 'curved' (a facet of a curved face) or
+  // 'unknown' (as kernel-sheetmetal.js flatTruePlanes reads the same tags). A face with no tag at all that runs
+  // smoothly into another such face is a facet of a curved wall too (the wall of a sketch ellipse or spline, the
+  // facets of a mesh file's round): 'curved'. Without that the rim of an ellipse cut through a true plane wall (a
+  // tagged plane beside an untagged facet) read as straight edges, one line a chord. allEdges: Kernel.bodyEdges(mesh)
+  // when the caller has them (they are only asked for when an untagged face turns up).
+  function faceKinds(mesh, allEdges) {
+    var F = mesh && mesh.faces ? mesh.faces : [], cnt = null, kinds = new Array(F.length), i, ps, facets = null;
+    for (i = 0; i < F.length; i++) {
+      ps = F[i].polys;
+      if (ps && ps.length && ps[0].face != null && !ps[0].surf) (cnt || (cnt = new Map())).set(ps[0].face, (cnt.get(ps[0].face) || 0) + 1);
+    }
+    function tag(fi) {
+      var p = F[fi] && F[fi].polys, k = 'unknown';
+      if (p && p.length) {
+        if (p[0].surf) k = 'curved';
+        else if (p[0].face != null) k = cnt && cnt.get(p[0].face) === 1 ? 'plane' : 'curved';
+        else for (var j = 0; j < p.length; j++) if (p[j].planar === true) { k = 'plane'; break; }
+      }
+      return k;
+    }
+    function smoothFacets() {
+      var set = new Set(), ed = allEdges;
+      if (!ed) { try { ed = mesh ? K.bodyEdges(mesh) : []; } catch (err) { ed = []; } }
+      ed.forEach(function (e) {
+        if (!e.smooth || !e.faces || e.faces.length !== 2 || e.faces[0] === e.faces[1]) return;
+        if (tag(e.faces[0]) === 'unknown' && tag(e.faces[1]) === 'unknown') { set.add(e.faces[0]); set.add(e.faces[1]); }
+      });
+      return set;
+    }
+    return function (fi) {
+      if (kinds[fi]) return kinds[fi];
+      var k = tag(fi);
+      if (k === 'unknown' && (facets || (facets = smoothFacets())).has(fi)) k = 'curved';
+      return (kinds[fi] = k);
+    };
+  }
+  // 'line' (a straight edge of the model), 'curve' (a chord of a curved face's edge) or 'unknown'. F: the mesh's faces
+  // (a ruling of a cylinder or a cone, e.g. the tangent edge where a round runs into a flat wall, is a straight edge)
+  function edgeKind(e, kind, F) {
+    var plane = 0, curved = 0, ruling = false;
+    (e.faces || []).forEach(function (fi) {
+      var k = kind(fi);
+      if (k === 'plane') plane++;
+      else if (k === 'curved') {
+        curved++;
+        var q = F && F[fi] && F[fi].polys && F[fi].polys[0].surf, S = q ? (q.s || q) : null;
+        if (!S || !S.d || !S.o || (S.t !== 'cyl' && S.t !== 'cone')) return;
+        var dir = unit(sub(e.b, e.a)), ax = unit(S.d);
+        if (S.t === 'cyl' ? Math.abs(Math.abs(dot(dir, ax)) - 1) < 1e-9 : Math.abs(dot(crs(sub(e.a, S.o), dir), ax)) < 1e-9 * Math.max(1, len(sub(e.a, S.o)))) ruling = true;
+      }
+    });
+    return ruling ? 'line' : curved ? 'curve' : plane ? 'line' : 'unknown';
+  }
+  // the Kernel.curveEdges record a mesh edge is a chord (or a piece of a chord) of, for callers that bring none (the
+  // viewport has its own, ui-core.js annotateCurveEdges)
+  // own: the caller's lookup, asked first. It may not know a chord a later cut shortened whose record lists it in pieces.
+  var LOOSE = 1e-4;   // (as NEAR_V below: how far apart a boolean leaves the two vertices of one corner)
+  function curveLookup(mesh, own) {
+    var recs = null, F = mesh && mesh.faces;
+    return function (e) {
+      var c = own ? own(e) : null;
+      if (c) return c;
+      if (!F || !(e.faces || []).some(function (fi) { return F[fi] && F[fi].polys && F[fi].polys.some(function (p) { return p.surf; }); })) return null;
+      if (!recs) { try { recs = K.curveEdges(mesh); } catch (err) { recs = []; } }
+      // (a boolean's weld can leave a corner off the chord, 2e-5 as a rule and 6e-5 seen where a round .06 in radius
+      // runs out over the plate's edge: the flat face's corner and the wall's are then two vertices, and the flat
+      // face's first chord came in as a line beside the arc. Such an edge is asked for once more, more loosely (LOOSE),
+      // among the circles of its own curved face)
+      var rad = [];
+      e.faces.forEach(function (fi) { F[fi].polys.forEach(function (p) { var S = p.surf && (p.surf.s || p.surf); if (S && S.r > 0 && rad.indexOf(S.r) < 0) rad.push(S.r); }); });
+      for (var pass = 0; pass < 2; pass++) for (var i = 0; i < recs.length; i++) {
+        var C = recs[i];
+        if (pass && !rad.some(function (r) { return Math.abs(r - C.radius) < 1e-9; })) continue;
+        var tol = (pass ? LOOSE : 1e-6) * Math.max(1, C.radius), m = scale(add(e.a, e.b), 0.5), dm = sub(m, C.center);
+        if (Math.abs(dot(dm, C.normal)) > tol || len(dm) > C.radius + tol) continue;
+        // (each end and the middle on some chord: a chord of the mesh can be two or more pieces in the record)
+        if ([e.a, e.b, m].every(function (p) { return C.chords.some(function (ch) { return K.pointSegmentDistance(p, ch[0], ch[1]) <= tol; }); })) return C;
+      }
+      return null;
+    };
+  }
+
+  // ---- shapes of a run of points
+  // least-squares circle through p[i0..i1] (exact for points on a circle): { c, r, err } or null (collinear)
+  function circleFit(p, i0, i1) {
+    var n = i1 - i0 + 1, mx = 0, my = 0, i;
+    for (i = i0; i <= i1; i++) { mx += p[i][0]; my += p[i][1]; }
+    mx /= n; my /= n;
+    var Suu = 0, Suv = 0, Svv = 0, Suuu = 0, Svvv = 0, Suvv = 0, Svuu = 0;
+    for (i = i0; i <= i1; i++) {
+      var u = p[i][0] - mx, v = p[i][1] - my;
+      Suu += u * u; Suv += u * v; Svv += v * v; Suuu += u * u * u; Svvv += v * v * v; Suvv += u * v * v; Svuu += v * u * u;
+    }
+    var det = Suu * Svv - Suv * Suv;
+    if (!(Math.abs(det) > 1e-14 * (Suu + Svv) * (Suu + Svv))) return null;
+    var bu = 0.5 * (Suuu + Suvv), bv = 0.5 * (Svvv + Svuu), uc = (bu * Svv - bv * Suv) / det, vc = (bv * Suu - bu * Suv) / det;
+    var c = [mx + uc, my + vc], r = Math.sqrt(uc * uc + vc * vc + (Suu + Svv) / n), err = 0;
+    for (i = i0; i <= i1; i++) err = Math.max(err, Math.abs(d2(p[i], c) - r));
+    return { c: c, r: r, err: err };
+  }
+  // the eigenvector of the smallest eigenvalue of symmetric matrix A (n x n; Jacobi rotations)
+  function smallestEigen(A, n) {
+    var Vm = [], i, j, k, sweep;
+    for (i = 0; i < n; i++) { Vm.push([]); for (j = 0; j < n; j++) Vm[i].push(i === j ? 1 : 0); }
+    for (sweep = 0; sweep < 60; sweep++) {
+      var off = 0;
+      for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) off += A[i][j] * A[i][j];
+      if (off < 1e-30) break;
+      for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) {
+        if (Math.abs(A[i][j]) < 1e-300) continue;
+        var th = (A[j][j] - A[i][i]) / (2 * A[i][j]), t = (th >= 0 ? 1 : -1) / (Math.abs(th) + Math.sqrt(th * th + 1)), c = 1 / Math.sqrt(t * t + 1), s = t * c;
+        for (k = 0; k < n; k++) { var aki = A[k][i], akj = A[k][j]; A[k][i] = c * aki - s * akj; A[k][j] = s * aki + c * akj; }
+        for (k = 0; k < n; k++) { var aik = A[i][k], ajk = A[j][k]; A[i][k] = c * aik - s * ajk; A[j][k] = s * aik + c * ajk; }
+        for (k = 0; k < n; k++) { var vki = Vm[k][i], vkj = Vm[k][j]; Vm[k][i] = c * vki - s * vkj; Vm[k][j] = s * vki + c * vkj; }
+      }
+    }
+    var best = 0;
+    for (i = 1; i < n; i++) if (Math.abs(A[i][i]) < Math.abs(A[best][best])) best = i;
+    return Vm.map(function (row) { return row[best]; });
+  }
+  // the ellipse through p[i0..i1] (least squares on the conic; exact for points on an ellipse):
+  // { cx, cy, rx, ry, rot (radians, of the major axis, in [0, π)), err, ts (the points' parameters) } or null
+  function ellipseFit(p, i0, i1) {
+    var n = i1 - i0 + 1, mx = 0, my = 0, i, j, k, sc = 0;
+    if (n < 6) return null;
+    for (i = i0; i <= i1; i++) { mx += p[i][0]; my += p[i][1]; }
+    mx /= n; my /= n;
+    for (i = i0; i <= i1; i++) sc = Math.max(sc, Math.abs(p[i][0] - mx), Math.abs(p[i][1] - my));
+    if (!(sc > 1e-12)) return null;
+    var S = [];
+    for (j = 0; j < 6; j++) { S.push([0, 0, 0, 0, 0, 0]); }
+    for (i = i0; i <= i1; i++) {
+      var x = (p[i][0] - mx) / sc, y = (p[i][1] - my) / sc, row = [x * x, x * y, y * y, x, y, 1];
+      for (j = 0; j < 6; j++) for (k = 0; k < 6; k++) S[j][k] += row[j] * row[k];
+    }
+    var q = smallestEigen(S, 6), A = q[0], B = q[1], C = q[2], Dd = q[3], E = q[4], Fq = q[5], disc = B * B - 4 * A * C;
+    if (!(disc < -1e-12 * (A * A + B * B + C * C))) return null;
+    var x0 = (2 * C * Dd - B * E) / disc, y0 = (2 * A * E - B * Dd) / disc, F0 = A * x0 * x0 + B * x0 * y0 + C * y0 * y0 + Dd * x0 + E * y0 + Fq;
+    // A u² + B u v + C v² = -F0 about the centre; eigenvalues of [[A, B/2], [B/2, C]]
+    var tr = A + C, df = Math.sqrt((A - C) * (A - C) + B * B), l1 = (tr - df) / 2, l2 = (tr + df) / 2;
+    if (-F0 / l1 <= 0 || -F0 / l2 <= 0) return null;
+    var a1 = Math.sqrt(-F0 / l1), a2 = Math.sqrt(-F0 / l2), ang1 = Math.abs(B) < 1e-300 && Math.abs(A - l1) < 1e-300 ? 0 : Math.atan2(l1 - A, B / 2);
+    // eigenvector of l1: (B/2, l1 - A) (or the x axis when B = 0 and A = l1)
+    if (Math.abs(B) < 1e-14 * (Math.abs(A) + Math.abs(C))) ang1 = Math.abs(A - l1) <= Math.abs(C - l1) ? 0 : Math.PI / 2;
+    var rx = a1, ry = a2, rot = ang1;
+    if (ry > rx) { var tt = rx; rx = ry; ry = tt; rot += Math.PI / 2; }
+    while (rot < 0) rot += Math.PI;
+    while (rot >= Math.PI - 1e-12) rot -= Math.PI;
+    if (rot < 0) rot = 0;
+    var out = { cx: mx + x0 * sc, cy: my + y0 * sc, rx: rx * sc, ry: ry * sc, rot: rot, err: 0, ts: [] }, cr = Math.cos(rot), sr = Math.sin(rot);
+    for (i = i0; i <= i1; i++) {
+      var ux = p[i][0] - out.cx, uy = p[i][1] - out.cy, lx = cr * ux + sr * uy, ly = -sr * ux + cr * uy, t = Math.atan2(ly / out.ry, lx / out.rx);
+      out.err = Math.max(out.err, Math.hypot(lx - out.rx * Math.cos(t), ly - out.ry * Math.sin(t)));
+      out.ts.push(t);
+    }
+    return out;
+  }
+  // angles (radians) that run one way: the signed total, or null when they turn back or a step is too large
+  function sweepOf(angs, maxStep) {
+    var tot = 0, sg = 0;
+    for (var i = 0; i + 1 < angs.length; i++) {
+      var d = angs[i + 1] - angs[i];
+      while (d > Math.PI) d -= TAU;
+      while (d < -Math.PI) d += TAU;
+      if (Math.abs(d) < 1e-12 || Math.abs(d) > maxStep) return null;
+      if (!sg) sg = d > 0 ? 1 : -1; else if ((d > 0 ? 1 : -1) !== sg) return null;
+      tot += d;
+    }
+    return Math.abs(tot) > TAU + 1e-9 ? null : tot;
+  }
+
+  // curveRuns(P, closed, opts) -> the pieces of point chain P (2D; closed: P[0] follows the last point) as
+  // [{ t: 'line', a, b } | { t: 'arc', c, r, a0, a1 (radians, CCW from a0) } | { t: 'circle', c, r } |
+  //  { t: 'ellipse' | 'pellipse', cx, cy, rx, ry, rot (radians), a0, a1 } | { t: 'spline', pts, closed }], in order,
+  // each with i0, i1: the indices into P of its first and last point (i1 runs past P.length where a closed chain wraps).
+  // opts: { hard(i) -> vertex i is a real corner; known: the chords are known to be of curved faces }
+  // Rules. A vertex on the line through its neighbours (a chord cut in pieces at a T-junction) is dropped first. A run
+  // ends at a real corner and where the chain turns more than 25°. In a run: an arc is three or more chords of ONE
+  // length (the first and last may be shorter) whose points lie on one circle within 1e-6: a tessellated circle has
+  // equal chords, a spline's vary, so a flat stretch of a spline is never taken for an arc of a huge radius; an
+  // ellipse is a whole run on one ellipse within 1e-7 (known chords: six or more over 20° and more; unknown: eight or
+  // more over 90° and more); the chords left over are a spline through their points (known: two or more; unknown:
+  // four or more of like length) or lines.
+  function curveRuns(P0, closed, opts) {
+    opts = opts || {};
+    var n0 = P0.length, i, out = [];
+    if (n0 < 2) return out;
+    if (closed && n0 < 3) closed = false;
+    var size = 0;
+    for (i = 1; i < n0; i++) size = Math.max(size, Math.abs(P0[i][0] - P0[0][0]), Math.abs(P0[i][1] - P0[0][1]));
+    var tolL = 1e-9 * Math.max(1, size);
+    function hard0(j) { return !!(opts.hard && opts.hard(j)); }
+    function turnAt(a, b, c) { var ux = b[0] - a[0], uy = b[1] - a[1], wx = c[0] - b[0], wy = c[1] - b[1]; return Math.atan2(ux * wy - uy * wx, ux * wx + uy * wy); }
+    var keep = [];
+    for (i = 0; i < n0; i++) keep.push(i);
+    for (var again = true; again && keep.length > 2;) {
+      again = false;
+      for (i = closed ? 0 : 1; i < (closed ? keep.length : keep.length - 1) && keep.length > 2; i++) {
+        if (hard0(keep[i])) continue;
+        var kn = keep.length, pa = P0[keep[(i + kn - 1) % kn]], pb = P0[keep[i]], pc = P0[keep[(i + 1) % kn]], Lac = d2(pa, pc);
+        if (!(Lac > tolL)) continue;
+        var off = Math.abs((pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0])) / Lac, tb = ((pb[0] - pa[0]) * (pc[0] - pa[0]) + (pb[1] - pa[1]) * (pc[1] - pa[1])) / (Lac * Lac);
+        if (off <= Math.max(tolL, 1e-9 * Lac) && tb > 0 && tb < 1) { keep.splice(i, 1); i--; again = true; }
+      }
+    }
+    var nk = keep.length;
+    if (closed && nk < 3) closed = false;
+    if (closed) {
+      // start at a corner when the loop has one, so no curve is cut in two at an arbitrary point
+      for (i = 0; i < nk; i++) {
+        if (hard0(keep[i]) || Math.abs(turnAt(P0[keep[(i + nk - 1) % nk]], P0[keep[i]], P0[keep[(i + 1) % nk]])) > MAX_STEP) { keep = keep.slice(i).concat(keep.slice(0, i)); break; }
+      }
+      // no corner: where the chords change length (a line running into an arc), so an arc is not cut in two either
+      if (i === nk) for (i = 0; i < nk; i++) {
+        var la = d2(P0[keep[(i + nk - 1) % nk]], P0[keep[i]]), lb = d2(P0[keep[i]], P0[keep[(i + 1) % nk]]);
+        if (Math.abs(la - lb) > 1e-7 + 1e-4 * Math.max(la, lb)) { keep = keep.slice(i).concat(keep.slice(0, i)); break; }
+      }
+    }
+    var P = keep.map(function (j) { return P0[j]; }), first = keep[0];
+    function orig(k) { return k >= nk ? first + n0 : keep[k] + (keep[k] < first ? n0 : 0); }
+    if (closed) P.push(P[0]);
+    var m = P.length - 1, LEN = [];   // chords 0 .. m-1, chord k from P[k] to P[k + 1]
+    for (i = 0; i < m; i++) LEN.push(d2(P[i], P[i + 1]));
+    function brk(k) { return hard0(keep[k % nk]) || Math.abs(turnAt(P[k - 1], P[k], P[k + 1])) > MAX_STEP; }
+    function arcAngles(s, e, c) {
+      var angs = [];
+      for (var k = s; k <= e; k++) angs.push(Math.atan2(P[k][1] - c[1], P[k][0] - c[0]));
+      var sw = sweepOf(angs, MAX_STEP);
+      return sw == null ? null : { sweep: sw, a: angs[0], b: angs[angs.length - 1] };
+    }
+    function fitArc(s, e) {
+      if (e - s < 3) return null;
+      var Lm = 0, k, cnt = 0;
+      for (k = s; k < e; k++) Lm = Math.max(Lm, LEN[k]);
+      for (k = s; k < e; k++) {
+        if (Math.abs(LEN[k] - Lm) <= 1e-7 + 1e-4 * Lm) cnt++;
+        else if (k !== s && k !== e - 1) return null;
+      }
+      if (cnt < 3) return null;
+      var whole = closed && s === 0 && e === m, f = circleFit(P, s, whole ? e - 1 : e);
+      if (!f || !(f.err <= 1e-6 * (1 + Math.min(f.r, size)))) return null;
+      var an = arcAngles(s, e, f.c);
+      if (!an) return null;
+      return { c: f.c, r: f.r, sweep: an.sweep, a: an.a, b: an.b, Lm: Lm, e: e };
+    }
+    function fitEll(s, e) {
+      if (e - s < 6) return null;
+      var whole = closed && s === 0 && e === m, f = ellipseFit(P, s, whole ? e - 1 : e);
+      if (!f || !(f.err <= 1e-7 * (1 + size)) || !(f.ry > 1e-6 * f.rx)) return null;
+      var ts = f.ts.slice();
+      if (whole) ts.push(ts[0]);
+      var sw = sweepOf(ts, Math.PI / 2);
+      if (sw == null || Math.abs(sw) < (opts.known ? 20 : 90) / DEG) return null;
+      f.sweep = sw; f.a = ts[0]; f.b = ts[ts.length - 1];
+      return f;
+    }
+    function piece(o, s, e) { o.i0 = orig(s); o.i1 = orig(e); if (o.i1 <= o.i0) o.i1 += n0; out.push(o); }
+    var s0 = 0;
+    for (var k1 = 1; k1 <= m; k1++) {
+      if (k1 < m && !brk(k1)) continue;
+      run(s0, k1);
+      s0 = k1;
+    }
+    function run(S, E) {
+      var loose = [], s = S;
+      // two neighbouring chords of one curve: of like length (within 4 x: a straight edge that runs smoothly into a
+      // curve is many chords long and stays a line, the spline does not swallow it) and, when nothing is known about
+      // them, with a turn between them
+      function like(k, k2) {
+        if (Math.max(LEN[k], LEN[k2]) > 4 * Math.min(LEN[k], LEN[k2])) return false;
+        return !!opts.known || Math.abs(turnAt(P[k], P[k + 1], P[k2 + 1])) > 1e-9;
+      }
+      function flush() {
+        // the chords no arc or ellipse took: a spline through their points when they are a curve's, else lines
+        var a = 0;
+        while (a < loose.length) {
+          var b = a;
+          while (b + 1 < loose.length && loose[b + 1] === loose[b] + 1 && like(loose[b], loose[b + 1])) b++;
+          var cnt = b - a + 1, i0 = loose[a], i1 = loose[b] + 1;
+          if (cnt >= (opts.known ? 2 : 4)) {
+            var whole = closed && i0 === 0 && i1 === m;
+            piece({ t: 'spline', pts: P.slice(i0, whole ? i1 : i1 + 1), closed: whole }, i0, i1);
+          } else for (var q = a; q <= b; q++) piece({ t: 'line', a: P[loose[q]], b: P[loose[q] + 1] }, loose[q], loose[q] + 1);
+          a = b + 1;
+        }
+        loose = [];
+      }
+      while (s < E) {
+        var eA = 0, eE = 0, fa = null, fe = null, f1;
+        // (three chords, or four when the first was cut short: a neighbour ends on it)
+        if (s + 3 <= E && ((f1 = fitArc(s, s + 3)) || (s + 4 <= E && (f1 = fitArc(s, s + 4))))) { eA = f1.e; fa = f1; while (eA < E && (f1 = fitArc(s, eA + 1))) { eA++; fa = f1; } }
+        // a whole run of a curved face's chords on one circle, whatever their lengths (a small fillet of four chords)
+        if (!eA && opts.known && s === S && E - S >= 3 && !(closed && s === 0 && E === m)) {
+          var wf = circleFit(P, S, E), wa = wf && wf.err <= 1e-6 * (1 + Math.min(wf.r, size)) ? arcAngles(S, E, wf.c) : null;
+          if (wa && Math.abs(wa.sweep) > 10 / DEG) { eA = E; fa = { c: wf.c, r: wf.r, sweep: wa.sweep, a: wa.a, b: wa.b, Lm: Infinity, e: E }; }
+        }
+        // chords of a curved face on that circle, of any length (the mesh left a corner out, a later cut shortened one)
+        if (eA && opts.known) while (eA < E && LEN[eA] <= 4 * fa.Lm && Math.abs(d2(P[eA + 1], fa.c) - fa.r) <= 1e-6 * (1 + Math.min(fa.r, size))) {
+          var gr = arcAngles(s, eA + 1, fa.c);
+          if (!gr) break;
+          eA++; fa.sweep = gr.sweep; fa.a = gr.a; fa.b = gr.b;
+        }
+        // (an ellipse is the whole run or nothing: points that are nearly on one, the area-true corners of a wall
+        // extruded from a sketch ellipse, fit it a stretch at a time and came out as six partial ellipses and four splines)
+        if (eA < E && s === S && E - S >= (opts.known ? 6 : 8) && (f1 = fitEll(S, E))) { eE = E; fe = f1; }
+        if (eA && eA >= eE) {
+          // a shorter chord just before it that ends on the same circle is the arc's first piece
+          var sA = s;
+          while (loose.length && loose[loose.length - 1] === sA - 1 && LEN[sA - 1] <= fa.Lm * (opts.known ? 4 : 1 + 1e-4) && Math.abs(d2(P[sA - 1], fa.c) - fa.r) <= 1e-6 * (1 + Math.min(fa.r, size))) {
+            var an = arcAngles(sA - 1, eA, fa.c);
+            if (!an) break;
+            fa.sweep = an.sweep; fa.a = an.a; fa.b = an.b; sA--; loose.pop();
+            if (!opts.known) break;
+          }
+          flush();
+          if (closed && sA === 0 && eA === m && Math.abs(Math.abs(fa.sweep) - TAU) < 1e-6) piece({ t: 'circle', c: fa.c, r: fa.r }, sA, eA);
+          else piece({ t: 'arc', c: fa.c, r: fa.r, a0: fa.sweep > 0 ? fa.a : fa.b, a1: (fa.sweep > 0 ? fa.a : fa.b) + Math.abs(fa.sweep) }, sA, eA);
+          s = eA;
+        } else if (eE) {
+          flush();
+          var wholeE = closed && s === 0 && eE === m && Math.abs(Math.abs(fe.sweep) - TAU) < 1e-6;
+          var o = { t: wholeE ? 'ellipse' : 'pellipse', cx: fe.cx, cy: fe.cy, rx: fe.rx, ry: fe.ry, rot: fe.rot };
+          if (!wholeE) { o.a0 = fe.sweep > 0 ? fe.a : fe.b; o.a1 = o.a0 + Math.abs(fe.sweep); }
+          // equal radii: a circle whose chords are not of one length (the arc reader asks for equal chords)
+          if (fe.rx - fe.ry <= 1e-7 * (1 + size)) o = wholeE ? { t: 'circle', c: [fe.cx, fe.cy], r: (fe.rx + fe.ry) / 2 } : { t: 'arc', c: [fe.cx, fe.cy], r: (fe.rx + fe.ry) / 2, a0: o.a0 + fe.rot, a1: o.a1 + fe.rot };
+          piece(o, s, eE);
+          s = eE;
+        } else { loose.push(s); s++; }
+      }
+      flush();
+    }
+    out.sort(function (a, b) { return a.i0 - b.i0; });
+    return out;
+  }
+  // a curveRuns piece as a sketch entity (coordinates to 1e-6, angles in degrees)
+  function runEntity(o) {
+    var a0;
+    if (o.t === 'line') return d2(o.a, o.b) < 1e-6 ? null : { t: 'line', x1: r6(o.a[0]), y1: r6(o.a[1]), x2: r6(o.b[0]), y2: r6(o.b[1]) };
+    if (o.t === 'circle') return { t: 'circle', cx: r6(o.c[0]), cy: r6(o.c[1]), r: r6(o.r) };
+    if (o.t === 'arc') {
+      a0 = o.a0 * DEG;
+      while (a0 < 0) a0 += 360;
+      while (a0 >= 360 - 5e-7) a0 -= 360;
+      return { t: 'arc', cx: r6(o.c[0]), cy: r6(o.c[1]), r: r6(o.r), a0: r6(a0), a1: r6(a0 + (o.a1 - o.a0) * DEG) };
+    }
+    if (o.t === 'ellipse' || o.t === 'pellipse') {
+      var e = { t: o.t, cx: r6(o.cx), cy: r6(o.cy), rx: r6(o.rx), ry: r6(o.ry), rot: r6(o.rot * DEG) };
+      if (o.t === 'pellipse') {
+        a0 = o.a0 * DEG;
+        while (a0 < 0) a0 += 360;
+        while (a0 >= 360 - 5e-7) a0 -= 360;
+        e.a0 = r6(a0); e.a1 = r6(a0 + (o.a1 - o.a0) * DEG);
+      }
+      return e;
+    }
+    if (o.t === 'spline') {
+      var s = { t: 'spline', pts: o.pts.map(function (q) { return [r6(q[0]), r6(q[1])]; }) };
+      if (o.closed) s.closed = true;
+      return s.pts.length >= (o.closed ? 3 : 2) ? s : null;
+    }
+    return null;
+  }
+
+  // loopEntities(loops, opts) -> the sketch entities of closed 2D point loops (a planar face's outline, Kernel.faceOutline):
+  // lines, arcs, circles, ellipses and splines, never a polyline. opts: { corners: [[x, y]] the loops' real corners
+  // (Kernel.faceCorners), known }
+  function loopEntities(loops, opts) {
+    opts = opts || {};
+    var isC = opts.corners && opts.corners.length && K.cornerLookup ? K.cornerLookup(opts.corners) : null, out = [];
+    (loops || []).forEach(function (loop) {
+      var P = [];
+      loop.forEach(function (q) { if (!P.length || d2(P[P.length - 1], q) > 1e-9) P.push([q[0], q[1]]); });
+      if (P.length > 1 && d2(P[0], P[P.length - 1]) <= 1e-9) P.pop();
+      if (P.length < 3) return;
+      curveRuns(P, true, { hard: isC ? function (i) { return !!isC(P[i]); } : null, known: !!opts.known }).forEach(function (o) { var e = runEntity(o); if (e) out.push(e); });
+    });
+    return joinLines(out);
+  }
+  // collinear lines that share an end become one line (a face outline splits a straight edge at T-junctions)
+  function joinLines(out) {
+    for (var again = true; again;) {
+      again = false;
+      for (var i = 0; i < out.length && !again; i++) for (var j = i + 1; j < out.length && !again; j++) {
+        var L = out[i], M = out[j];
+        if (L.t !== 'line' || M.t !== 'line') continue;
+        var ends = [[L.x1, L.y1], [L.x2, L.y2]], mends = [[M.x1, M.y1], [M.x2, M.y2]];
+        for (var p = 0; p < 2 && !again; p++) for (var q = 0; q < 2 && !again; q++) {
+          if (Math.hypot(ends[p][0] - mends[q][0], ends[p][1] - mends[q][1]) > 1e-6) continue;
+          var u = [ends[1][0] - ends[0][0], ends[1][1] - ends[0][1]], w = [mends[1][0] - mends[0][0], mends[1][1] - mends[0][1]];
+          if (Math.abs(u[0] * w[1] - u[1] * w[0]) > 1e-9 * Math.hypot(u[0], u[1]) * Math.hypot(w[0], w[1])) continue;
+          // (running on, not folding back onto itself: the far ends lie on either side of the shared one)
+          var A = ends[1 - p], B = mends[1 - q], sL = L._src, sM = M._src;
+          if ((A[0] - ends[p][0]) * (B[0] - mends[q][0]) + (A[1] - ends[p][1]) * (B[1] - mends[q][1]) > 0) continue;
+          out[i] = withSrc({ t: 'line', x1: A[0], y1: A[1], x2: B[0], y2: B[1] }, sL && sM ? { k: 'edge', a: p === 0 ? sL.b : sL.a, b: q === 0 ? sM.b : sM.a } : null);
+          out.splice(j, 1);
+          again = true;
+        }
+      }
+    }
+    return out;
+  }
+
+  // the sketch entity of circle record C (Kernel.curveEdges) seen in plane pl: a circle / arc square on, an ellipse /
+  // partial ellipse at a tilt, a line edge on. span: [a0, a1] (radians about C.normal from C.xdir) for a part of it.
+  function recordEntity(C, pl, span) {
+    var to2D = K.to2D, yd = crs(C.normal, C.xdir), a0 = span ? span[0] : C.a0, a1 = span ? span[1] : C.a1, sweep = a1 - a0, full = sweep >= TAU - 1e-6;
+    function at(a) { return add(C.center, add(scale(C.xdir, Math.cos(a) * C.radius), scale(yd, Math.sin(a) * C.radius))); }
+    function p2(p) { var q = to2D(pl, p); return [r6(q[0]), r6(q[1])]; }
+    var dn = Math.abs(dot(unit(C.normal), unit(pl.n))), csrc = { k: 'circle', c: C.center.slice(), n: C.normal.slice(), r: C.radius, full: full };
+    if (Math.abs(dn - 1) < 1e-6) {
+      var cen = p2(C.center);
+      if (full) return withSrc({ t: 'circle', cx: cen[0], cy: cen[1], r: r6(C.radius) }, csrc);
+      var s0 = p2(at(a0)), s1 = p2(at(a1)), b0 = Math.atan2(s0[1] - cen[1], s0[0] - cen[0]) * DEG, b1 = Math.atan2(s1[1] - cen[1], s1[0] - cen[0]) * DEG;
+      var sw = sweep * DEG, A0 = dot(C.normal, pl.n) > 0 ? b0 : b1;
+      while (A0 < 0) A0 += 360;
+      while (A0 >= 360) A0 -= 360;
+      return withSrc({ t: 'arc', cx: cen[0], cy: cen[1], r: r6(C.radius), a0: r6(A0), a1: r6(A0 + sw) }, csrc);
+    }
+    if (dn < 1e-9) {
+      // edge on: the line between the farthest points of the circle / arc along the plane's trace
+      var w = unit(crs(C.normal, pl.n)), tw = Math.atan2(dot(w, yd), dot(w, C.xdir)), lo = Infinity, hi = -Infinity;
+      var inSpan = function (t) { while (t < a0 - 1e-12) t += TAU; while (t > a0 + TAU) t -= TAU; return t <= a1 + 1e-12; };
+      [a0, a1].forEach(function (t) { var c = Math.cos(t - tw); lo = Math.min(lo, c); hi = Math.max(hi, c); });
+      if (full || inSpan(tw)) hi = 1;
+      if (full || inSpan(tw + Math.PI)) lo = -1;
+      var A3 = add(C.center, scale(w, lo * C.radius)), B3 = add(C.center, scale(w, hi * C.radius)), A2 = p2(A3), B2 = p2(B3);
+      if (d2(A2, B2) < 1e-6) return null;
+      return withSrc({ t: 'line', x1: A2[0], y1: A2[1], x2: B2[0], y2: B2[1] }, null);
+    }
+    var el = K.circleEllipse(pl, { c: C.center, n: C.normal, r: C.radius, x: C.xdir, y: yd, full: full, a0: a0, a1: a1 });
+    if (!el) return null;
+    var e = { t: el.a0 != null ? 'pellipse' : 'ellipse', cx: r6(el.cx), cy: r6(el.cy), rx: r6(el.rx), ry: r6(el.ry), rot: r6(el.rot) };
+    if (el.a0 != null) { e.a0 = r6(el.a0); e.a1 = r6(el.a1); }
+    return withSrc(e, csrc);
+  }
+  // the part of record C its chord edges `list` cover: null (all of it) or [[a0, a1], …] (radians, runs joined)
+  function recordSpans(C, list) {
+    var yd = crs(C.normal, C.xdir), iv = [], full = C.a1 - C.a0 >= TAU - 1e-9;
+    function ang(p) { var v = sub(p, C.center), a = Math.atan2(dot(v, yd), dot(v, C.xdir)); while (a < C.a0 - 1e-9) a += TAU; while (a > C.a0 + TAU + 1e-9) a -= TAU; return a; }
+    list.forEach(function (e) {
+      var a = ang(e.a), b = ang(e.b);
+      if (b < a) { var t = a; a = b; b = t; }
+      if (b - a > Math.PI) { t = a; a = b; b = t + TAU; }   // the chord across the record's start
+      iv.push([a, b]);
+    });
+    iv.sort(function (u, v) { return u[0] - v[0]; });
+    var runs = [];
+    iv.forEach(function (u) { var r = runs[runs.length - 1]; if (r && u[0] <= r[1] + 1e-7) r[1] = Math.max(r[1], u[1]); else runs.push([u[0], u[1]]); });
+    if (full && runs.length > 1 && runs[runs.length - 1][1] >= runs[0][0] + TAU - 1e-7) { runs[0][0] = runs[runs.length - 1][0] - TAU; runs.pop(); }
+    var cov = 0;
+    runs.forEach(function (r) { cov += r[1] - r[0]; });
+    return cov >= (C.a1 - C.a0) - 1e-6 ? null : runs;
+  }
+
+  // ---- true corners
+  // Where a later feature cuts a curved edge, the mesh vertex lies on a chord of the curve, not on the curve: a line
+  // that ends there and an arc that ends at that vertex's angle miss each other by up to the chord's height (about
+  // .003 of the radius), and the sketch had no closed profile. SolidWorks' edges end where the two curves cross. So
+  // each entity remembers the vertices it came from (_v: the raw points of its ends 0 and 1) and two that share one are
+  // both brought to the crossing of their true curves nearest to it (joinPair).
+  function hidden(e, k, v) { Object.defineProperty(e, k, { value: v, enumerable: false, writable: true, configurable: true }); return e; }
+  // end k (0 or 1) of an open entity, or null (a circle, an ellipse, a closed spline)
+  function endPoint(e, k) {
+    if (e.t === 'line') return k ? [e.x2, e.y2] : [e.x1, e.y1];
+    if (e.t === 'arc') { var a = (k ? e.a1 : e.a0) / DEG; return [e.cx + e.r * Math.cos(a), e.cy + e.r * Math.sin(a)]; }
+    if (e.t === 'pellipse') return K.ellipsePoint(e, (k ? e.a1 : e.a0) / DEG);
+    if (e.t === 'spline' && !e.closed && e.pts && e.pts.length > 1) { var p = e.pts[k ? e.pts.length - 1 : 0]; return [+p[0], +p[1]]; }
+    return null;
+  }
+  // the raw points a, b (2D here; keys va, vb) the entity runs between, put in the order of its own ends
+  function tagEnds(e, a, b, va, vb) {
+    var p = endPoint(e, 0), q = endPoint(e, 1);
+    if (!p || !q) return e;
+    var same = d2(p, a) + d2(q, b) <= d2(p, b) + d2(q, a);
+    return hidden(e, '_v', same ? [va, vb] : [vb, va]);
+  }
+  // the curve an entity is a part of, run on past its ends: { p(t), d(t), t: [t0, t1], lim (how far an end may move) }
+  function carrier(e) {
+    if (e.t === 'line') {
+      var ax = e.x1, ay = e.y1, dx = e.x2 - ax, dy = e.y2 - ay;
+      return { p: function (t) { return [ax + dx * t, ay + dy * t]; }, d: function () { return [dx, dy]; }, t: [0, 1], lim: 0.5 * Math.hypot(dx, dy) };
+    }
+    if (e.t === 'arc') return { p: function (t) { return [e.cx + e.r * Math.cos(t), e.cy + e.r * Math.sin(t)]; }, d: function (t) { return [-e.r * Math.sin(t), e.r * Math.cos(t)]; }, t: [e.a0 / DEG, e.a1 / DEG], lim: 0.5 * e.r * Math.min(1, (e.a1 - e.a0) / DEG) };
+    if (e.t === 'pellipse') {
+      var ro = (+e.rot || 0) / DEG, c = Math.cos(ro), s = Math.sin(ro);
+      return { p: function (t) { return K.ellipsePoint(e, t); }, d: function (t) { var x = -e.rx * Math.sin(t), y = e.ry * Math.cos(t); return [c * x - s * y, s * x + c * y]; }, t: [e.a0 / DEG, e.a1 / DEG], lim: 0.5 * e.rx * Math.min(1, (e.a1 - e.a0) / DEG) };
+    }
+    if (e._car) return { p: function (t) { return carAt(e._car, t).p; }, d: function (t) { return carAt(e._car, t).d; }, t: e._car.t.slice(), lim: 0.25 * (e._car.t[1] - e._car.t[0]) };
+    return null;   // a spline read from the mesh: its end point is its own
+  }
+  function setEnd(e, k, t, P) {
+    if (e.t === 'line') { if (k) { e.x2 = r9(P[0]); e.y2 = r9(P[1]); } else { e.x1 = r9(P[0]); e.y1 = r9(P[1]); } }
+    else if (e.t === 'arc' || e.t === 'pellipse') {
+      // (the angle nearest to the end's own: a solve can come back whole turns away, and an arc is a0 in [0, 360),
+      // a1 in (a0, a0 + 360])
+      var was = k ? e.a1 : e.a0, a = t * DEG;
+      a -= 360 * Math.round((a - was) / 360);
+      if (k) e.a1 = r9(a); else e.a0 = r9(a);
+      var n = -360 * Math.floor(e.a0 / 360);
+      if (n) { e.a0 = r9(e.a0 + n); e.a1 = r9(e.a1 + n); }
+      if (e.a0 >= 360) { e.a0 = r9(e.a0 - 360); e.a1 = r9(e.a1 - 360); }
+    }
+    else if (e._car) { e._car.t[k] = t; var b = K.bsSub(e._car.e, e._car.t[0], e._car.t[1]); if (b) { e.knots = b.knots; e.pts = b.pts.map(function (q) { return [r9(q[0]), r9(q[1])]; }); } }
+    else e.pts[k ? e.pts.length - 1 : 0] = [r9(P[0]), r9(P[1])];
+  }
+  // the parameter near t0 of the point of carrier C nearest to P
+  function nearParam(C, P, t0) {
+    var t = t0;
+    for (var i = 0; i < 40; i++) {
+      var q = C.p(t), d = C.d(t), L = d[0] * d[0] + d[1] * d[1], st = L > 0 ? ((P[0] - q[0]) * d[0] + (P[1] - q[1]) * d[1]) / L : 0;
+      t += st;
+      if (Math.abs(st) < 1e-14 * (1 + Math.abs(t))) break;
+    }
+    return t;
+  }
+  // end ia of A and end ib of B, which stand for one corner of the model, brought to one point: where their curves
+  // cross (Newton from the two ends). Curves that do not cross there (a line all but tangent to the round it runs into,
+  // whose chord it met): the line ends at the curve's end. -> true when the ends meet (within 1e-6: left as they are).
+  // A crossing is taken only when it is this corner's: no farther from either end than FAR times their gap (curves
+  // that cross at 2.3 degrees or more). Curves all but tangent cross somewhere else, sqrt(2 r gap) away, or not at
+  // all: an entity's numbers are rounded to 1e-6, so the side of a slot 9/64 wide (y = 2.0703125, radius .0703125)
+  // misses its arc's end by 1e-6 and a hair, and the crossing of that line and that circle is .0004 along the arc.
+  // The corner there is the tangent point: the line ends at the arc's end, as for curves that do not cross.
+  var FAR = 25;
+  function joinPair(A, ia, B, ib) {
+    var pa = endPoint(A, ia), pb = endPoint(B, ib);
+    if (!pa || !pb) return false;
+    var gap = d2(pa, pb);
+    if (gap <= 1e-6) return true;
+    if (A.t === 'line' && B.t === 'line') return false;
+    var ca = carrier(A), cb = carrier(B), t, i;
+    if (!ca || !cb) {
+      // a spline that is its points: the other ends on it when its curve runs through that end, else the spline's end moves
+      if (!ca && !cb) return false;
+      if (!ca) return joinPair(B, ib, A, ia);
+      t = nearParam(ca, pb, ca.t[ia]);
+      if (d2(ca.p(t), pb) <= 2e-6 && d2(pa, pb) <= ca.lim) setEnd(A, ia, t, pb); else setEnd(B, ib, 0, pa);
+      return true;
+    }
+    var s = ca.t[ia], u = cb.t[ib], ok = false, lim = Math.min(ca.lim, cb.lim);
+    for (i = 0; i < 80 && !ok; i++) {
+      var p = ca.p(s), q = cb.p(u), fx = q[0] - p[0], fy = q[1] - p[1], da = ca.d(s), db = cb.d(u), la = Math.hypot(da[0], da[1]), lb = Math.hypot(db[0], db[1]), det = da[0] * db[1] - da[1] * db[0];
+      if (Math.hypot(fx, fy) < 1e-12 * (1 + Math.abs(p[0]) + Math.abs(p[1]))) { ok = true; break; }
+      if (!(Math.abs(det) > 1e-7 * la * lb)) break;
+      s += (fx * db[1] - fy * db[0]) / det; u += (fx * da[1] - fy * da[0]) / det;
+      if (!isFinite(s) || !isFinite(u)) break;
+    }
+    if (ok) { var X = ca.p(s), far = Math.max(d2(X, pa), d2(X, pb)); ok = far <= lim && far <= FAR * gap; }
+    if (ok) { setEnd(A, ia, s, X); setEnd(B, ib, u, X); return true; }
+    if (A.t === 'line') { setEnd(A, ia, 0, pb); return true; }
+    if (B.t === 'line') { setEnd(B, ib, 0, pa); return true; }
+    // two curves that only come near (a fillet put on the corner of a cut curve is tangent to the curve's chord): the
+    // smaller arc keeps its radius and its other end and is swung onto the larger curve
+    var ra = A.t === 'arc' ? A.r : Infinity, rb = B.t === 'arc' ? B.r : Infinity;
+    if (ra === Infinity && rb === Infinity) return false;
+    return ra <= rb ? swingArc(A, ia, cb, B, ib) : swingArc(B, ib, ca, A, ia);
+  }
+  function swingArc(S, k, cb, B, ib) {
+    var p = endPoint(S, k), Y = endPoint(S, 1 - k), u = nearParam(cb, p, cb.t[ib]), X = cb.p(u), h = d2(X, Y) / 2, lim = Math.min(0.1 * S.r, cb.lim);
+    if (!(d2(X, p) <= lim) || !(h > 1e-9) || !(h < S.r)) return false;
+    var mx = (X[0] + Y[0]) / 2, my = (X[1] + Y[1]) / 2, nx = -(Y[1] - X[1]) / (2 * h), ny = (Y[0] - X[0]) / (2 * h), w = Math.sqrt(S.r * S.r - h * h);
+    if (nx * (S.cx - mx) + ny * (S.cy - my) < 0) w = -w;
+    var cx = mx + nx * w, cy = my + ny * w;
+    if (Math.hypot(cx - S.cx, cy - S.cy) > lim) return false;
+    S.cx = r9(cx); S.cy = r9(cy);
+    [[k, X], [1 - k, Y]].forEach(function (q) {
+      var t0 = (q[0] ? S.a1 : S.a0) / DEG, t = Math.atan2(q[1][1] - S.cy, q[1][0] - S.cx);
+      while (t < t0 - Math.PI) t += TAU;
+      while (t > t0 + Math.PI) t -= TAU;
+      setEnd(S, q[0], t, q[1]);
+    });
+    setEnd(B, ib, u, X);
+    return true;
+  }
+  // entities whose ends came from one vertex (_v) joined there. key(v) -> the vertex's name
+  function vKey(v) { return v.map(function (x) { return Math.round(x * 1e6); }).join(','); }
+  var NEAR_V = 1e-4;   // two mesh vertices this close, each with one loose end, are one corner of the model
+  function vDist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1], (a[2] || 0) - (b[2] || 0)); }
+  function joinEnds(ents) {
+    var at = new Map(), lone = [];
+    ents.forEach(function (e) { if (e._v) [0, 1].forEach(function (k) { if (!e._v[k]) return; var q = vKey(e._v[k]), l = at.get(q); if (l) l.push([e, k]); else at.set(q, [[e, k]]); }); });
+    dropStubs(ents, at);
+    // (where two cuts cross beside a third edge a boolean leaves the corner as two vertices about 1e-5 apart)
+    at.forEach(function (l) { if (l.length === 1) lone.push({ l: l, v: l[0][0]._v[l[0][1]] }); });
+    lone.sort(function (a, b) { return a.v[0] - b.v[0]; });
+    lone.forEach(function (a, i) {
+      var b = null, bd = NEAR_V;
+      if (a.l.length !== 1) return;
+      for (var j = i + 1; j < lone.length && lone[j].v[0] - a.v[0] <= NEAR_V; j++) {
+        var d = vDist(lone[j].v, a.v);
+        if (lone[j].l.length === 1 && lone[j].l[0][0] !== a.l[0][0] && d <= bd) { bd = d; b = lone[j]; }
+      }
+      if (b) { a.l.push(b.l[0]); b.l.length = 0; }
+    });
+    at.forEach(function (l) {
+      if (l.length < 2 || !l.some(function (h) { return h[0].t !== 'line'; })) return;
+      var c = 0, i, o = -1;
+      while (l[c][0].t === 'line') c++;
+      // (more than two edges end here: the curve and the one that is farthest off first, the others onto that corner)
+      for (i = 0; i < l.length; i++) if (l[i][0] !== l[c][0] && (o < 0 || d2(endPoint(l[i][0], l[i][1]), endPoint(l[c][0], l[c][1])) > d2(endPoint(l[o][0], l[o][1]), endPoint(l[c][0], l[c][1])))) o = i;
+      if (o < 0 || !joinPair(l[c][0], l[c][1], l[o][0], l[o][1])) return;
+      var X = endPoint(l[c][0], l[c][1]);
+      for (i = 0; i < l.length; i++) {
+        if (i === c || i === o) continue;
+        var C = carrier(l[i][0]), t = C ? nearParam(C, X, C.t[l[i][1]]) : 0;
+        if (!C || (d2(C.p(t), X) <= 2e-6 && d2(endPoint(l[i][0], l[i][1]), X) <= C.lim)) setEnd(l[i][0], l[i][1], t, X);
+      }
+    });
+  }
+  // A chord of a round that a boolean split off beside a corner (its vertex a little off the curve, so it is in no
+  // record) is a short line on top of the arc: from a corner the arc ends at too, to a vertex no other edge has that lies
+  // on the arc. It is taken out (e._drop, and its ends out of `at`).
+  function dropStubs(ents, at) {
+    ents.forEach(function (e) {
+      if (e.t !== 'line' || !e._v || !e._v[0] || !e._v[1]) return;
+      [0, 1].forEach(function (k) {
+        var far = at.get(vKey(e._v[k])), l = at.get(vKey(e._v[1 - k]));
+        if (e._drop || far.length !== 1 || l.length < 3) return;
+        var Q = endPoint(e, k), P = endPoint(e, 1 - k), M = [(P[0] + Q[0]) / 2, (P[1] + Q[1]) / 2], L = d2(P, Q);
+        if (!l.some(function (h) {
+          var A = h[0], C = A !== e && (A.t === 'arc' || A.t === 'pellipse') ? carrier(A) : null, R = A.t === 'arc' ? A.r : A.ry;
+          if (!C || L > 0.02 * R) return false;
+          return [Q, M].every(function (p) {
+            var t = nearParam(C, p, C.t[h[1]]), tol = 3e-5 * Math.max(1, R) + L * L / (8 * R) + (p === M ? NEAR_V : 0);
+            return t > C.t[0] && t < C.t[1] && d2(C.p(t), p) <= tol;
+          });
+        })) return;
+        hidden(e, '_drop', true);
+        far.length = 0;
+        l.splice(l.map(function (h) { return h[0]; }).indexOf(e), 1);
+      });
+    });
+  }
+  _.joinPair = joinPair; _.joinEnds = joinEnds; _.tagEnds = tagEnds; _.endPoint = endPoint;
+  // the raw 3D ends of the part of circle record C that entity en stands for: the vertices only one of its chords has.
+  // own: the chords of the record among the edges being converted, when the entity is the whole record. Where they stop
+  // a little short of the record's end (less than half a chord: a boolean left the record's last chords, .00015 of them,
+  // on a vertex of their own that no edge of the face ends at), the end is the vertex they stop at: the one the
+  // neighbouring edge ends at too, so the two are joined there (joinEnds).
+  function tagRecord(en, C, list, pl, own) {
+    if (en.t !== 'arc' && en.t !== 'pellipse' && en.t !== 'line') return en;
+    function loose(L) {
+      var cnt = new Map(), out = [];
+      L.forEach(function (h) { h.forEach(function (p) { var k = vKey(p), o = cnt.get(k); if (o) o.n++; else cnt.set(k, { n: 1, p: p }); }); });
+      cnt.forEach(function (o) { if (o.n % 2) out.push({ p: o.p, q: K.to2D(pl, o.p) }); });
+      return out;
+    }
+    var open = loose(list), mine = own && own.length && own.length < list.length ? loose(own) : [], half = 0;
+    if (mine.length) list.forEach(function (h) { half = Math.max(half, 0.5 * len(sub(h[1], h[0]))); });
+    var v = [0, 1].map(function (k) {
+      var e = endPoint(en, k), b = null, bd = Math.min(half, 0.1 * C.radius);
+      mine.forEach(function (o) { var d = d2(o.q, e); if (d < bd) { bd = d; b = o.p; } });
+      if (b) return b;
+      bd = 0.1 * C.radius;
+      open.forEach(function (o) { var d = d2(o.q, e); if (d < bd) { bd = d; b = o.p; } });
+      return b;
+    });
+    return v[0] || v[1] ? hidden(en, '_v', v) : en;
+  }
+
+  // ---- the sketch curve a wall was extruded from
+  // A wall extruded from a sketch ellipse or spline is facets whose corners are NOT on the curve (profiles use area-true
+  // points, kernel-sketch.js areaTrue), so the curve read back from the mesh would be a little off. The sketch still has
+  // the curve itself: an edge chain whose points lie on the profile polyline of one free entity of a sketch (seen along
+  // that sketch's normal) is that entity, brought into the new sketch's frame exactly.
+  // sketchSources(model, build, skipId?) -> [{ id, plane, entities }]: the sketches that hold ellipses or splines
+  function sketchSources(model, build, skipId) {
+    var out = [];
+    Object.defineProperty(out, '_fine', { value: null, writable: true, enumerable: false });
+    ((model && model.features) || []).forEach(function (f) {
+      if (!f || f.type !== 'sketch' || f.suppressed || f.id === skipId) return;
+      if (!(f.entities || []).some(function (e) { return e && !e.construction && (e.t === 'ellipse' || e.t === 'pellipse' || e.t === 'spline'); })) return;
+      var pl = null;
+      try { pl = K.resolvePlane(f.plane, model, build && build.planes); } catch (err) { pl = null; }
+      if (pl && pl.n && pl.x && pl.y) out.push({ id: f.id, plane: pl, entities: f.entities });
+    });
+    return out;
+  }
+  // point(t) = c + a cos t + b sin t (a, b: conjugate half-diameters, 2D) as ellipse parameters; t0, t1 (radians): a part
+  function affineEllipse(c, a, b, t0, t1) {
+    var ab = a[0] * b[0] + a[1] * b[1], aa = a[0] * a[0] + a[1] * a[1], bb = b[0] * b[0] + b[1] * b[1], u0 = 0.5 * Math.atan2(2 * ab, aa - bb);
+    function ax(u) { return [[a[0] * Math.cos(u) + b[0] * Math.sin(u), a[1] * Math.cos(u) + b[1] * Math.sin(u)], [-a[0] * Math.sin(u) + b[0] * Math.cos(u), -a[1] * Math.sin(u) + b[1] * Math.cos(u)]]; }
+    var A = ax(u0);
+    if (Math.hypot(A[1][0], A[1][1]) > Math.hypot(A[0][0], A[0][1])) { u0 += Math.PI / 2; A = ax(u0); }
+    var rot = Math.atan2(A[0][1], A[0][0]);
+    if (rot < -1e-9 || rot > Math.PI - 1e-9) { u0 += Math.PI; A = ax(u0); rot = Math.atan2(A[0][1], A[0][0]); }
+    if (Math.abs(rot) < 1e-9) rot = 0;
+    var s = A[0][0] * A[1][1] - A[0][1] * A[1][0] < 0 ? -1 : 1, e = { cx: c[0], cy: c[1], rx: Math.hypot(A[0][0], A[0][1]), ry: Math.hypot(A[1][0], A[1][1]), rot: rot * DEG };
+    if (!(e.ry > 1e-9 * e.rx)) return null;
+    if (t0 != null) {
+      var p0 = s * (t0 - u0), p1 = s * (t1 - u0), lo = Math.min(p0, p1) * DEG, hi = Math.max(p0, p1) * DEG;
+      while (lo < 0) { lo += 360; hi += 360; }
+      while (lo >= 360) { lo -= 360; hi -= 360; }
+      e.a0 = lo; e.a1 = hi;
+    }
+    return e;
+  }
+  function r9(x) { var q = Math.round(x * 1e9) / 1e9; return q === 0 ? 0 : q; }
+  // the curve itself, finely: { pts, closed } (48 points a spline span, 720 round an ellipse)
+  function fineCurve(e) {
+    var pts = [], k;
+    if (e.t === 'spline') {
+      var g = K.splineGeom(e);
+      if (!g || !g.bez || !g.bez.length) return null;
+      g.bez.forEach(function (B, j) { for (k = j ? 1 : 0; k <= 48; k++) pts.push(K.bezPoint(B, k / 48)); });
+      if (g.closed) pts.pop();
+      return { pts: pts, closed: !!g.closed };
+    }
+    if (!(e.rx > 0) || !(e.ry > 0)) return null;
+    var full = e.t === 'ellipse', u0 = full ? 0 : +e.a0 / DEG, u1 = full ? TAU : +e.a1 / DEG;
+    if (!(u1 > u0)) return null;
+    var n = Math.max(8, Math.ceil(720 * (u1 - u0) / TAU));
+    for (k = 0; k <= n; k++) pts.push(K.ellipsePoint(e, u0 + (u1 - u0) * k / n));
+    if (full) pts.pop();
+    return { pts: pts, closed: full };
+  }
+  function boxOf(pts) {
+    var b = [Infinity, Infinity, -Infinity, -Infinity];
+    pts.forEach(function (p) { if (p[0] < b[0]) b[0] = p[0]; if (p[1] < b[1]) b[1] = p[1]; if (p[0] > b[2]) b[2] = p[0]; if (p[1] > b[3]) b[3] = p[1]; });
+    return b;
+  }
+  // point p and derivative d of B-spline car.e at knot value t (a closed one goes round, an open one runs on)
+  function carAt(car, t) {
+    var pcs = car.g.pieces, a = pcs[0].lo, b = pcs[pcs.length - 1].hi, i = 0;
+    if (car.closed) t = a + (((t - a) % (b - a)) + (b - a)) % (b - a);
+    while (i < pcs.length - 1 && t >= pcs[i].hi) i++;
+    var B = pcs[i].B, h = pcs[i].hi - pcs[i].lo, s = (t - pcs[i].lo) / h, u = 1 - s, p = K.bezPoint(B, s), d = [0, 1].map(function (k) { return 3 * (u * u * (B[1][k] - B[0][k]) + 2 * u * s * (B[2][k] - B[1][k]) + s * s * (B[3][k] - B[2][k])) / h; });
+    return { p: p, d: d };
+  }
+  // the knot value of the point of B-spline car nearest to P
+  function carParam(car, P) {
+    var best = 0, bd = Infinity, pcs = car.g.pieces, a = pcs[0].lo, b = pcs[pcs.length - 1].hi;
+    pcs.forEach(function (pc) { for (var k = 0; k <= 24; k++) { var d = d2(K.bezPoint(pc.B, k / 24), P); if (d < bd) { bd = d; best = pc.lo + (pc.hi - pc.lo) * k / 24; } } });
+    var t = nearParam({ p: function (x) { return carAt(car, x).p; }, d: function (x) { return carAt(car, x).d; } }, P, best);
+    if (!isFinite(t) || d2(carAt(car, t).p, P) > bd + 1e-12) t = best;
+    return car.closed ? t : Math.max(a, Math.min(b, t));
+  }
+  // the part of a matched source curve (sourceMatch) from A to B through N (2D points of the sketch on or near it)
+  function sourcePart(m, A, B, N) {
+    var f = m.ent, tA, tB, tN, per, out;
+    if (f.t === 'ellipse') {
+      var ro = (+f.rot || 0) / DEG, c = Math.cos(ro), s = Math.sin(ro), par = function (p) { var x = p[0] - f.cx, y = p[1] - f.cy; return Math.atan2((-s * x + c * y) / f.ry, (c * x + s * y) / f.rx); };
+      tA = par(A); tB = par(B); tN = par(N); per = TAU;
+    } else {
+      var car = m.car;
+      if (!car) return null;
+      tA = carParam(car, A); tB = carParam(car, B); tN = carParam(car, N); per = car.closed ? car.g.pieces[car.g.pieces.length - 1].hi - car.g.pieces[0].lo : 0;
+    }
+    if (per) {
+      while (tB <= tA) tB += per;
+      while (tB > tA + per) tB -= per;
+      while (tN < tA) tN += per;
+      while (tN > tA + per) tN -= per;
+      if (tN > tB) { var t = tA; tA = tB; tB = t + per; }
+    } else if (tB < tA) { t = tA; tA = tB; tB = t; }
+    if (!(tB > tA)) return null;
+    if (f.t === 'ellipse') {
+      while (tA < 0) { tA += TAU; tB += TAU; }
+      while (tA >= TAU) { tA -= TAU; tB -= TAU; }
+      return { t: 'pellipse', cx: f.cx, cy: f.cy, rx: f.rx, ry: f.ry, rot: f.rot, a0: r9(tA * DEG), a1: r9(tB * DEG) };
+    }
+    var bs = K.bsSub(car.e, tA, tB);
+    if (!bs) return null;
+    out = { t: 'spline', style: true, deg: 3, knots: bs.knots, pts: bs.pts.map(function (q) { return [r9(q[0]), r9(q[1])]; }) };
+    return hidden(out, '_car', { e: car.e, g: car.g, closed: car.closed, t: [tA, tB] });
+  }
+  // signed distance of p from polyline C (> 0: to the left of its direction)
+  function sideDist(p, C) {
+    var pts = C.pts, n = pts.length, segs = C.closed ? n : n - 1, best = Infinity, sg = 1;
+    for (var k = 0; k < segs; k++) {
+      var a = pts[k], b = pts[(k + 1) % n], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy, t = L2 > 0 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      var ox = p[0] - a[0] - dx * t, oy = p[1] - a[1] - dy * t, d = Math.hypot(ox, oy);
+      if (d < best) { best = d; sg = dx * (p[1] - a[1]) - dy * (p[0] - a[0]) >= 0 ? 1 : -1; }
+    }
+    return sg * best;
+  }
+  // is point chain q (collinear points dropped) a tessellation of curve C? Its corners lie on the curve or just
+  // outside it and its chords cut back across it (area-true points), so no chord lies wholly to one side, as every
+  // chord of a parallel copy of the curve would (a few may: the end chords of a wall cut short, a spline's inflections).
+  // -> -1, or how well it fits (0: exactly; of two like curves in two sketches the better is the wall's own): the
+  // smaller of what the two ways of drawing a curve with chords leave at zero on their own curve: the corners'
+  // distance from it (corners on the curve: OpenCascade's mesh) and the chain's mean signed distance from it (area-true
+  // corners: the chords cut off as much as the corners add; Simpson's rule on each chord).
+  function tessellates(q, closed, C, size) {
+    var zero = 3e-5 * size, far = 0.03 * size, n = q.length, m = closed ? n : n - 1, bad = 0, sv = [], i, worst = 0, sum = 0, tot = 0;
+    for (i = 0; i < n; i++) { var s = sideDist(q[i], C); if (Math.abs(s) > far) return -1; sv.push(s); worst = Math.max(worst, Math.abs(s)); }
+    for (i = 0; i < m; i++) {
+      var a = q[i], b = q[(i + 1) % n], sm = sideDist([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], C), s0 = sv[i], s1 = sv[(i + 1) % n], L = d2(a, b);
+      if ((s0 > zero && s1 > zero && sm > zero) || (s0 < -zero && s1 < -zero && sm < -zero)) bad++;
+      sum += L * (s0 + 4 * sm + s1) / 6; tot += L;
+    }
+    if (bad > Math.max(2, 0.15 * m)) return -1;   // (where a spline turns the other way a chord or two may sit to one side)
+    return Math.min(worst, tot > 0 ? Math.abs(sum / tot) : worst);
+  }
+  function dropCollinear(P, closed) {
+    var out = P.slice();
+    for (var again = true; again && out.length > 2;) {
+      again = false;
+      for (var i = closed ? 0 : 1; i < (closed ? out.length : out.length - 1) && out.length > 2; i++) {
+        var kn = out.length, a = out[(i + kn - 1) % kn], b = out[i], c = out[(i + 1) % kn], L = d2(a, c);
+        if (!(L > 1e-12)) continue;
+        var off = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / L, t = ((b[0] - a[0]) * (c[0] - a[0]) + (b[1] - a[1]) * (c[1] - a[1])) / (L * L);
+        if (off <= 1e-9 * Math.max(1, L) && t > 0 && t < 1) { out.splice(i, 1); i--; again = true; }
+      }
+    }
+    return out;
+  }
+  // the plane point chain Q (3D) lies in: { o, n } or null (not flat, or all on one line)
+  function chainPlane(Q) {
+    var c = [0, 0, 0], n = [0, 0, 0], i, size = 0;
+    for (i = 0; i < Q.length; i++) { c = add(c, Q[i]); size = Math.max(size, len(sub(Q[i], Q[0]))); }
+    c = scale(c, 1 / Q.length);
+    for (i = 0; i < Q.length; i++) n = add(n, crs(sub(Q[i], c), sub(Q[(i + 1) % Q.length], c)));
+    if (!(len(n) > 1e-9 * size * size)) return null;
+    n = unit(n);
+    for (i = 0; i < Q.length; i++) if (Math.abs(dot(sub(Q[i], c), n)) > 1e-7 * (1 + size)) return null;
+    return { o: c, n: n };
+  }
+  // The wall runs along its sketch's normal, so every edge on it lies over the sketch curve: seen along that normal
+  // the chain IS the curve's tessellation, on whatever flat cut the chain was made by (the wall's own end, a parallel
+  // face, a sloped one). The curve is carried from its sketch up that normal onto the chain's plane and from there
+  // onto sketch plane pl: one affine map, under which an ellipse is an ellipse and a spline's control points a spline's.
+  // -> null or { ent: the whole curve in pl, full: the chain is all of it, part: the entity of the part the chain covers
+  // (ent itself when full), car: a spline as one B-spline (for its parts), key: the curve's name in pl }
+  function sourceMatch(Q, closed, sources, pl) {
+    if (!sources || !sources.length || Q.length < 3) return null;
+    var to2D = K.to2D, to3D = K.to3D, cp = chainPlane(Q), best = null, bestAt = Infinity;
+    if (!cp) return null;
+    for (var si = 0; si < sources.length; si++) {
+      var sp = sources[si].plane, n = unit(sp.n), dn = dot(n, cp.n), i, size = 0;
+      if (Math.abs(dn) < 1e-6) continue;   // the cut runs along the wall: its shadow on the sketch is a line
+      var q2 = dropCollinear(Q.map(function (q) { return to2D(sp, q); }), closed), ents = sources[si].entities;
+      if (q2.length < 3) continue;
+      for (i = 1; i < q2.length; i++) size = Math.max(size, d2(q2[i], q2[0]));
+      var qb = boxOf(q2), mg = 0.03 * size;
+      var lift = function (u, v) { var B = to3D(sp, u, v); return to2D(pl, add(B, scale(n, dot(sub(cp.o, B), cp.n) / dn))); };
+      for (var ei = 0; ei < ents.length; ei++) {
+        var e = ents[ei];
+        if (!e || e.construction || (e.t !== 'ellipse' && e.t !== 'pellipse' && e.t !== 'spline')) continue;
+        // (the fine curve of a sketch entity is drawn once a list of sources: a face of many free-form holes asks often)
+        var fine = sources._fine || (sources._fine = new Map()), C = fine.get(e);
+        if (C === undefined) { try { C = fineCurve(e); } catch (err) { C = null; } if (C) C.box = boxOf(C.pts); fine.set(e, C || null); }
+        if (!C || C.pts.length < 2) continue;
+        // (by its box first: a face of hundreds of elliptical holes asks every hole about every ellipse)
+        if (qb[0] < C.box[0] - mg || qb[1] < C.box[1] - mg || qb[2] > C.box[2] + mg || qb[3] > C.box[3] + mg) continue;
+        if (Math.abs(sideDist(q2[0], C)) > mg) continue;
+        var off = tessellates(q2, closed, C, size);
+        if (off < 0 || off >= bestAt || (q2.length < 7 && off > 1e-3 * size)) continue;   // (a few chords lie near many a curve)
+        // all of it: a closed chain round a closed curve, or an open one from end to end
+        var cA = C.pts[0], cB = C.pts[C.pts.length - 1], qA = q2[0], qB = q2[q2.length - 1], te = 1e-6 * (1 + size);
+        var full = C.closed ? closed : !closed && ((d2(qA, cA) <= te && d2(qB, cB) <= te) || (d2(qA, cB) <= te && d2(qB, cA) <= te));
+        // the map from that sketch's frame into this one's (affine: the same plane, a parallel one, or a tilted one)
+        var O = lift(0, 0), X = lift(1, 0), Y = lift(0, 1), ex = [X[0] - O[0], X[1] - O[1]], ey = [Y[0] - O[0], Y[1] - O[1]];
+        if (Math.abs(ex[0] * ey[1] - ex[1] * ey[0]) < 1e-9) continue;   // seen edge on from pl
+        var M = function (p) { return [O[0] + ex[0] * p[0] + ey[0] * p[1], O[1] + ex[1] * p[0] + ey[1] * p[1]]; };
+        var Lm = function (p) { return [ex[0] * p[0] + ey[0] * p[1], ex[1] * p[0] + ey[1] * p[1]]; };
+        var iso = Math.abs(Math.hypot(ex[0], ex[1]) - 1) < 1e-9 && Math.abs(Math.hypot(ey[0], ey[1]) - 1) < 1e-9 && Math.abs(ex[0] * ey[0] + ex[1] * ey[1]) < 1e-9, out = null, car = null;
+        if (e.t === 'spline') {
+          if (e.style) {
+            out = { t: 'spline', style: true, pts: e.pts.map(function (p) { var q = M(p); return [r9(q[0]), r9(q[1])]; }) };
+            if (e.deg != null) out.deg = e.deg;
+            if (Array.isArray(e.knots)) out.knots = e.knots.slice();
+          } else if (iso && !e.tans && !e.local && e.conic == null) {
+            out = { t: 'spline', pts: e.pts.map(function (p) { var q = M(p); return [r9(q[0]), r9(q[1])]; }) };
+          }
+          // its exact cubic pieces as one B-spline: with handles, a conic or a tilted view, and for a part of it (an
+          // interpolated spline is C2 at its points: simple knots)
+          var g = K.splineGeom(e), mu = e.style || e.tans || e.local || e.conic != null ? 3 : 1, bsOf = function (k) { return g && g.bez && g.knots ? K.bsFromPieces(g.bez.map(function (B, j) { return { B: B.map(M), lo: g.knots[j], hi: g.knots[j + 1], mult: k }; })) : null; }, bs = bsOf(mu);
+          if (bs) {
+            var be = { t: 'spline', style: true, deg: 3, knots: bs.knots, pts: bs.pts };
+            if (C.closed) be.closed = true;
+            var bg = K.splineGeom(be);
+            if (bg && bg.pieces) car = { e: be, g: bg, closed: C.closed };
+            if (!out && mu < 3) bs = bsOf(3);
+            if (!out) out = { t: 'spline', style: true, deg: 3, knots: bs.knots.slice(), pts: bs.pts.map(function (p) { return [r9(p[0]), r9(p[1])]; }) };
+          }
+          if (out && e.closed) out.closed = true;
+        } else {
+          var rot = (+e.rot || 0) / DEG, u = [Math.cos(rot), Math.sin(rot)], v = [-u[1], u[0]];
+          var el = affineEllipse(M([e.cx, e.cy]), Lm([e.rx * u[0], e.rx * u[1]]), Lm([e.ry * v[0], e.ry * v[1]]), null, null);
+          if (el) out = { t: 'ellipse', cx: r9(el.cx), cy: r9(el.cy), rx: r9(el.rx), ry: r9(el.ry), rot: r9(el.rot) };
+        }
+        if (!out) continue;
+        var mt = { ent: out, full: full, car: car, part: out, key: JSON.stringify(out, function (k, x) { return typeof x === 'number' ? Math.round(x * 1e6) / 1e6 : x; }) };
+        if (!full || e.t === 'pellipse') {
+          var P2 = Q.map(function (q) { return to2D(pl, q); });
+          mt.part = closed ? null : sourcePart(mt, P2[0], P2[P2.length - 1], P2[P2.length >> 1]);
+          if (!mt.part) continue;
+        }
+        best = mt; bestAt = off;
+      }
+    }
+    return best;
+  }
+  // the source curves of a chain: of all of it, or, where a later feature joined two curves (an elliptical hole cut into
+  // another one), of its parts between corners -> [{ i0, i1 (the part's first and last point; i1 may run past the end of
+  // a closed chain), m (sourceMatch or null) }], or null when no part is a source curve
+  function sourceParts(Q, closed, sources, pl) {
+    if (!sources || !sources.length || Q.length < 3) return null;
+    var n = Q.length, m = sourceMatch(Q, closed, sources, pl), cs = [], i, out = [];
+    if (m) return [{ i0: 0, i1: closed ? n : n - 1, m: m }];
+    for (i = closed ? 0 : 1; i < (closed ? n : n - 1); i++) if (dot(unit(sub(Q[i], Q[(i + n - 1) % n])), unit(sub(Q[(i + 1) % n], Q[i]))) < Math.cos(MAX_STEP)) cs.push(i);
+    if (!cs.length) return null;
+    if (closed) cs.push(cs[0] + n); else cs = [0].concat(cs, [n - 1]);
+    for (i = 0; i + 1 < cs.length; i++) {
+      var q = [];
+      for (var k = cs[i]; k <= cs[i + 1]; k++) q.push(Q[k % n]);
+      out.push({ i0: cs[i], i1: cs[i + 1], m: sourceMatch(q, false, sources, pl) });
+    }
+    return out.some(function (p) { return p.m; }) ? out : null;
+  }
+
+  // edgeEntities(edges, plane, opts) -> the sketch entities of model edges (Kernel.bodyEdges items) projected onto
+  // sketch plane `plane`, each with a non-enumerable `_src` (3D: { k: 'edge', a, b } with a, b at x1 y1 / x2 y2, or
+  // { k: 'circle', c, n, r, full }; null where the model has no name for it) for UI.attachModelRef.
+  // opts: { mesh (its tags say which edges are straight and which are chords), curveOf(edge) -> the Kernel.curveEdges
+  //   record the edge is a chord of (default: looked up in opts.mesh), whole (default true: any chord of a record brings
+  //   the whole circle / arc; false: only the part the listed chords cover), pieces (true: every edge its own line or
+  //   its record's arc, nothing joined or fitted: Close Sketch to Model), sources (Kernel.sketchSources: a wall
+  //   extruded from a sketch ellipse or spline comes in as that curve), allEdges (Kernel.bodyEdges(mesh), when the
+  //   caller has them: see faceKinds) }
+  function edgeEntities(edges, pl, opts) {
+    opts = opts || {};
+    var mesh = opts.mesh || null, curveOf = mesh ? curveLookup(mesh, opts.curveOf) : opts.curveOf || function () { return null; }, kind = faceKinds(mesh, opts.allEdges);
+    var to2D = K.to2D, items = [], recs = [], recAt = [], recEdges = [], chords = [], loners = [], whole = opts.whole !== false;
+    function p2(p) { var q = to2D(pl, p); return [r6(q[0]), r6(q[1])]; }
+    function lineOf(e) {
+      var a = p2(e.a), b = p2(e.b);
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-6) return null;   // square to the sketch: a point, nothing to draw
+      return hidden(withSrc({ t: 'line', x1: a[0], y1: a[1], x2: b[0], y2: b[1] }, { k: 'edge', a: e.a.slice(), b: e.b.slice() }), '_v', [e.a, e.b]);
+    }
+    (edges || []).forEach(function (e, ei) {
+      var C = curveOf(e);
+      if (C && opts.pieces && Math.abs(Math.abs(dot(unit(C.normal), unit(pl.n))) - 1) >= 1e-6) C = null;
+      if (C) {
+        // (one record, whether the caller's list or this block's own has it)
+        var k = recs.indexOf(C);
+        for (var ri = 0; k < 0 && ri < recs.length; ri++) if (Math.abs(recs[ri].radius - C.radius) < 1e-7 && d2([recs[ri].a0, recs[ri].a1], [C.a0, C.a1]) < 1e-6 && len(sub(recs[ri].center, C.center)) < 1e-6 && Math.abs(dot(recs[ri].normal, C.normal)) > 1 - 1e-9) k = ri;
+        if (k < 0) { recs.push(C); recAt.push(ei); recEdges.push([e]); } else recEdges[k].push(e);
+        return;
+      }
+      var ek = opts.pieces ? 'line' : edgeKind(e, kind, mesh && mesh.faces);
+      if (ek === 'line') { var L = lineOf(e); if (L) items.push({ at: ei, ents: [L] }); return; }
+      chords.push({ e: e, at: ei, known: ek === 'curve' });
+    });
+    recs.forEach(function (C, k) {
+      var spans = whole ? null : recordSpans(C, recEdges[k]), ents = [], own = recEdges[k].map(function (e) { return [e.a, e.b]; });
+      (spans || [null]).forEach(function (sp) { var en = recordEntity(C, pl, sp); if (en) ents.push(tagRecord(en, C, sp ? own : C.chords, pl, sp ? null : own)); });
+      if (ents.length) items.push({ at: recAt[k], ents: ents });
+    });
+    chordChains(chords).forEach(function (ch) {
+      // the chain's points in the sketch; edges square to it add nothing
+      var P = [], Q = [];
+      ch.pts.forEach(function (q3) { var q = to2D(pl, q3); if (!P.length || d2(P[P.length - 1], q) > 1e-9) { P.push(q); Q.push(q3); } });
+      var closed = ch.closed;
+      if (closed && P.length > 1 && d2(P[0], P[P.length - 1]) <= 1e-9) { P.pop(); Q.pop(); }
+      if (P.length < 2) return;
+      if (closed && P.length < 3) closed = false;
+      var ents = [], n3 = ch.pts.length, flat = flatChain(P), parts = opts.sources && P.length > 2 && !flat ? sourceParts(ch.pts, ch.closed, opts.sources, pl) : null;
+      function runs(R, S, cl) {
+        // the pieces of points R (2D) with their 3D points S
+        curveRuns(R, cl, { known: ch.known }).forEach(function (o) {
+          var en = runEntity(o), n = R.length, A = S[o.i0 % n], B = S[o.i1 % n];
+          if (!en) return;
+          withSrc(en, en.t === 'line' ? { k: 'edge', a: A.slice(), b: B.slice() } : null);
+          ents.push(tagEnds(en, R[o.i0 % n], R[o.i1 % n], A, B));
+        });
+      }
+      if (parts) parts.forEach(function (pt) {
+        var q = [], R, k;
+        for (k = pt.i0; k <= pt.i1; k++) q.push(ch.pts[k % n3]);
+        R = q.map(function (x) { return to2D(pl, x); });
+        if (!pt.m) { runs(R, q, false); return; }
+        var en = withSrc(pt.m.part, null), A = q[0], B = q[q.length - 1];
+        if (endPoint(en, 0) && !(pt.m.full && ch.closed)) { tagEnds(en, R[0], R[R.length - 1], A, B); if (opts.lone !== false) loners.push(en); }
+        ents.push(en);
+      });
+      else if (flat) {
+        // seen edge on: one line between its farthest points
+        var ia = 0, ib = 0, dir = null, far = 0, i;
+        for (i = 1; i < P.length; i++) if (d2(P[0], P[i]) > far) { far = d2(P[0], P[i]); dir = [P[i][0] - P[0][0], P[i][1] - P[0][1]]; }
+        if (!dir) return;
+        var lo = Infinity, hi = -Infinity;
+        for (i = 0; i < P.length; i++) { var t = (P[i][0] - P[0][0]) * dir[0] + (P[i][1] - P[0][1]) * dir[1]; if (t < lo) { lo = t; ia = i; } if (t > hi) { hi = t; ib = i; } }
+        var ln = runEntity({ t: 'line', a: P[ia], b: P[ib] });
+        if (ln) ents.push(tagEnds(withSrc(ln, P.length === 2 ? { k: 'edge', a: Q[ia].slice(), b: Q[ib].slice() } : null), P[ia], P[ib], Q[ia], Q[ib]));
+      } else runs(P, Q, closed);
+      if (ents.length) items.push({ at: ch.at, ents: ents });
+    });
+    items.sort(function (a, b) { return a.at - b.at; });
+    var out = [];
+    items.forEach(function (it) { it.ents.forEach(function (en) { out.push(en); }); });
+    joinEnds(out);
+    out = out.filter(function (en) { return !en._drop; });
+    joinLoners();
+    if (opts.pieces) return out;
+    // one line of each place (the two rims of a wall seen from above, the chords of a circle seen edge on)
+    var seenL = {};
+    out = out.filter(function (en) {
+      if (en.t !== 'line') return true;
+      var a = en.x1 + ',' + en.y1, b = en.x2 + ',' + en.y2, key = a < b ? a + '|' + b : b + '|' + a;
+      if (seenL[key]) return false;
+      seenL[key] = 1;
+      return true;
+    });
+    return joinLines(out);
+
+    // an end of a part of a sketch curve whose neighbour is not among the edges (one edge picked): the neighbour on the
+    // same flat face is read from the model, so the end is where it is when the neighbour is converted later (a circle
+    // or a line follows its model edge and is joined again at every rebuild, resolveSketchRefs; these do not follow)
+    function joinLoners() {
+      if (!loners.length || !opts.allEdges) return;
+      var cnt = {}, F = mesh && mesh.faces;
+      out.forEach(function (e) { (e._v || []).forEach(function (v) { if (v) { var q = vKey(v); cnt[q] = (cnt[q] || 0) + 1; } }); });
+      loners.forEach(function (en) {
+        [0, 1].forEach(function (k) {
+          var q = vKey(en._v[k]);
+          if (cnt[q] !== 1) return;
+          var here = opts.allEdges.filter(function (e) { return !e.smooth && (vKey(e.a) === q || vKey(e.b) === q); }), own = here.filter(function (e) { return edges.indexOf(e) >= 0; })[0];
+          if (!own) return;
+          for (var i = 0; i < here.length; i++) {
+            var o = here[i];
+            if (edges.indexOf(o) >= 0 || !o.faces.some(function (fi) { return own.faces.indexOf(fi) >= 0 && F && F[fi] && kind(fi) !== 'curved'; })) continue;
+            var nb = edgeEntities(edgeRun(opts.allEdges, o, { mesh: mesh }), pl, { mesh: mesh, allEdges: opts.allEdges, curveOf: curveOf, sources: opts.sources, lone: false });
+            for (var j = 0; j < nb.length; j++) for (var h = 0; h < 2; h++) if (nb[j]._v && nb[j]._v[h] && vKey(nb[j]._v[h]) === q && joinPair(en, k, nb[j], h)) return;
+          }
+        });
+      });
+    }
+  }
+  function flatChain(P) {
+    var far = 0, b = null, i;
+    for (i = 1; i < P.length; i++) if (d2(P[0], P[i]) > far) { far = d2(P[0], P[i]); b = P[i]; }
+    if (!b || P.length < 3) return P.length === 2;
+    for (i = 1; i < P.length; i++) if (Math.abs((P[i][0] - P[0][0]) * (b[1] - P[0][1]) - (P[i][1] - P[0][1]) * (b[0] - P[0][0])) / far > 1e-9 * Math.max(1, far)) return false;
+    return true;
+  }
+  // chord edges joined end to end: [{ pts: [3D points in order], closed, at (the earliest edge's place in the input),
+  // known (every chord is of a curved face), idx (the chords' indices, in order) }]. A vertex three or more of the chords meet at ends the chains there.
+  function chordChains(chords) {
+    var at = new Map(), used = [], out = [];
+    // (a vertex's name is its place to 1e-6, vKey, not the edge's ka / kb: those are Kernel.bodyEdges' names to .001,
+    // one name for every vertex of a round .02 across, and for both ends of an edge .0009 long)
+    function key(e, end) { return vKey(end ? e.b : e.a); }
+    chords.forEach(function (c, i) {
+      c.ka = key(c.e, 0); c.kb = key(c.e, 1);
+      [c.ka, c.kb].forEach(function (k) { var l = at.get(k); if (l) l.push(i); else at.set(k, [i]); });
+      used.push(false);
+    });
+    function walk(i0, fromKey) {
+      // from chord i0 entered at fromKey, on through vertices only two chords share
+      var pts = [], idx = [], i = i0, k = fromKey, first = Infinity, known = true, closed = false;
+      pts.push(k === chords[i].ka ? chords[i].e.a : chords[i].e.b);
+      for (;;) {
+        var c = chords[i], fwd = k === c.ka;
+        used[i] = true; idx.push(i); first = Math.min(first, c.at); known = known && c.known;
+        pts.push(fwd ? c.e.b : c.e.a);
+        k = fwd ? c.kb : c.ka;
+        var l = at.get(k);
+        if (!l || l.length !== 2) break;
+        var nx = l[0] === i ? l[1] : l[0];
+        if (nx === i && c.ka === c.kb) break;   // (both ends at one place: no closed chain of one)
+        if (nx === i0 && k === fromKey) { closed = true; break; }
+        if (used[nx]) break;
+        i = nx;
+      }
+      return { pts: closed ? pts.slice(0, -1) : pts, closed: closed, at: first, known: known, idx: idx };
+    }
+    // open chains from their ends (a vertex one chord, or three and more, end at), then the closed ones
+    chords.forEach(function (c, i) {
+      if (used[i]) return;
+      var la = at.get(c.ka), lb = at.get(c.kb);
+      if (la.length !== 2) out.push(walk(i, c.ka));
+      else if (lb.length !== 2) out.push(walk(i, c.kb));
+    });
+    chords.forEach(function (c, i) { if (!used[i]) out.push(walk(i, c.ka)); });
+    return out;
+  }
+
+  // edgeRun(allEdges, e, opts) -> the chords of the model edge that mesh edge e (one of allEdges: Kernel.bodyEdges) is
+  // a chord of, e among them: a click on the rim of an elliptical hole or on a free-form edge means the whole edge, as
+  // a click on a circle's chord means the circle (Kernel.curveEdges' records, the caller's own business). From each
+  // end of e on through the vertices where one other chord carries it on: one that shares a face with it, turns less
+  // than 25° and is a chord itself (on a mesh nobody knows anything about: a chord of the same length), until the edge
+  // closes or ends. A straight edge is itself. opts: { mesh }
+  var runIndex = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  function edgeRun(allEdges, e, opts) {
+    opts = opts || {};
+    var mesh = opts.mesh || null, F = mesh && mesh.faces, kind = faceKinds(mesh, allEdges), k0 = edgeKind(e, kind, F);
+    if (k0 === 'line' || !allEdges || !allEdges.length) return [e];
+    var at = runIndex && runIndex.get(allEdges);
+    if (!at) {
+      at = new Map();
+      // (by the vertices' own names, vKey: bodyEdges' ka / kb are names to .001, see chordChains)
+      allEdges.forEach(function (o) { [vKey(o.a), vKey(o.b)].forEach(function (k) { var l = at.get(k); if (l) l.push(o); else at.set(k, [o]); }); });
+      if (runIndex) runIndex.set(allEdges, at);
+    }
+    function next(cur, key) {
+      // cur is left through the end with this key
+      var atA = key === vKey(cur.a), p = atA ? cur.b : cur.a, q = atA ? cur.a : cur.b, d0 = unit(sub(q, p)), found = null, n = 0;
+      (at.get(key) || []).forEach(function (o) {
+        if (o === cur || o.smooth) return;
+        if (!(o.faces || []).some(function (fi) { return (cur.faces || []).indexOf(fi) >= 0; })) return;
+        if (edgeKind(o, kind, F) !== k0) return;
+        if (k0 !== 'curve' && Math.abs(len(sub(o.b, o.a)) - len(sub(e.b, e.a))) > 1e-4 * len(sub(e.b, e.a))) return;
+        var d1 = unit(key === vKey(o.a) ? sub(o.b, o.a) : sub(o.a, o.b));
+        if (dot(d0, d1) < Math.cos(MAX_STEP)) return;
+        found = o; n++;
+      });
+      return n === 1 ? found : null;
+    }
+    var out = [e], seen = new Set([e]), closed = false;
+    [vKey(e.b), vKey(e.a)].forEach(function (key, side) {
+      if (closed) return;
+      var cur = e, o;
+      while ((o = next(cur, key))) {
+        if (seen.has(o)) { closed = true; break; }
+        seen.add(o);
+        if (side) out.unshift(o); else out.push(o);
+        key = key === vKey(o.a) ? vKey(o.b) : vKey(o.a); cur = o;
+      }
+    });
+    return out;
+  }
+
+  // ---- Silhouette Entities -------------------------------------------------------------------------------------
+  // silhouetteEntities(mesh, plane, opts) -> { ok, entities, loops: [{ area (signed: > 0 an outer outline, < 0 a hole
+  // seen through), count }], error }: the outline of the bodies of `mesh` seen along the plane's normal, as sketch
+  // entities in the plane's frame. opts: { bodies: [body index] (default all), external (true: the outer outline only;
+  // false: the openings seen through the bodies too), edges (Kernel.bodyEdges(mesh)), curveOf, sources (Kernel.sketchSources) }.
+  // How: an edge can be on the outline only where the faces beside it do not both look the same way along the normal.
+  // Those edges are projected, cut where they cross one another, and a piece is kept when the body covers one side of
+  // it and not the other (a point is covered when a face looking toward the viewer holds it). The pieces are walked
+  // into loops and read as edgeEntities reads edges: a circular edge seen square on is an arc or a circle with its true
+  // centre and radius, at a tilt a (partial) ellipse, a straight edge or a cylinder's limb a line, the rest by shape.
+  function silhouetteEntities(mesh, pl, opts) {
+    opts = opts || {};
+    if (!mesh || !mesh.faces || !mesh.faces.length) return { ok: false, error: 'There is no body to take a silhouette of.', entities: [], loops: [] };
+    var F = mesh.faces, to2D = K.to2D, nrm = unit(pl.n), bodies = opts.bodies && opts.bodies.length ? opts.bodies : null;
+    function inBody(fi) { return !bodies || bodies.indexOf(F[fi].body || 0) >= 0; }
+    var edges = opts.edges || K.bodyEdges(mesh), curveOf = curveLookup(mesh, opts.curveOf), kind = faceKinds(mesh, edges);
+    var cls = F.map(function (f) { var s = f.normal ? dot(f.normal, nrm) : 0; return s > 1e-9 ? 1 : s < -1e-9 ? -1 : 0; });
+    // the faces that look at the viewer, as convex polygons in the plane, in a grid
+    var polys = [], bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+    F.forEach(function (f, fi) {
+      if (cls[fi] <= 0 || !inBody(fi) || !f.polys) return;
+      f.polys.forEach(function (pg) {
+        var q = pg.vertices.map(function (v) { return to2D(pl, [v.pos.x, v.pos.y, v.pos.z]); }), b = [Infinity, Infinity, -Infinity, -Infinity];
+        q.forEach(function (p) { b[0] = Math.min(b[0], p[0]); b[1] = Math.min(b[1], p[1]); b[2] = Math.max(b[2], p[0]); b[3] = Math.max(b[3], p[1]); });
+        var ar = 0;
+        for (var i = 0; i < q.length; i++) { var p = q[i], p1 = q[(i + 1) % q.length]; ar += p[0] * p1[1] - p1[0] * p[1]; }
+        polys.push({ q: q, b: b, s: ar >= 0 ? 1 : -1 });
+        bx0 = Math.min(bx0, b[0]); by0 = Math.min(by0, b[1]); bx1 = Math.max(bx1, b[2]); by1 = Math.max(by1, b[3]);
+      });
+    });
+    if (!polys.length) return { ok: false, error: 'Nothing of the selected bodies is seen from this sketch plane.', entities: [], loops: [] };
+    var size = Math.max(bx1 - bx0, by1 - by0, 1e-9), eps = Math.max(1e-6 * size, 1e-9);
+    function gridOf(count) { var g = Math.max(1, Math.min(256, Math.ceil(Math.sqrt(count)))); return { n: g, cx: (bx1 - bx0 + 2 * eps) / g, cy: (by1 - by0 + 2 * eps) / g, cells: new Map() }; }
+    function cellRange(G, b) {
+      return [Math.max(0, Math.floor((b[0] - bx0 + eps) / G.cx)), Math.max(0, Math.floor((b[1] - by0 + eps) / G.cy)), Math.min(G.n - 1, Math.floor((b[2] - bx0 + eps) / G.cx)), Math.min(G.n - 1, Math.floor((b[3] - by0 + eps) / G.cy))];
+    }
+    function gridAdd(G, b, i) {
+      var r = cellRange(G, b);
+      for (var x = r[0]; x <= r[2]; x++) for (var y = r[1]; y <= r[3]; y++) { var k = x * 1024 + y, l = G.cells.get(k); if (l) l.push(i); else G.cells.set(k, [i]); }
+    }
+    var PG = gridOf(polys.length);
+    polys.forEach(function (pg, i) { gridAdd(PG, pg.b, i); });
+    function covered(p) {
+      var x = Math.floor((p[0] - bx0 + eps) / PG.cx), y = Math.floor((p[1] - by0 + eps) / PG.cy);
+      if (x < 0 || y < 0 || x >= PG.n || y >= PG.n) return false;
+      var l = PG.cells.get(x * 1024 + y);
+      if (!l) return false;
+      for (var i = 0; i < l.length; i++) {
+        var pg = polys[l[i]], b = pg.b;
+        if (p[0] < b[0] || p[0] > b[2] || p[1] < b[1] || p[1] > b[3]) continue;
+        var q = pg.q, inside = true;
+        for (var k = 0; k < q.length && inside; k++) { var a = q[k], c = q[(k + 1) % q.length]; if (((c[0] - a[0]) * (p[1] - a[1]) - (c[1] - a[1]) * (p[0] - a[0])) * pg.s < -1e-12 * size) inside = false; }
+        if (inside) return true;
+      }
+      return false;
+    }
+    // the edges that can be on the outline, projected; one of each place
+    var cands = [], seen = new Map(), chords = [], srcOf = new Map();
+    function k2(p) { return Math.round(p[0] / eps) + ',' + Math.round(p[1] / eps); }
+    edges.forEach(function (e) {
+      var fs = (e.faces || []).filter(inBody), pos = 0, neg = 0;
+      if (!fs.length) return;
+      fs.forEach(function (fi) { if (cls[fi] > 0) pos++; else if (cls[fi] < 0) neg++; });
+      if (fs.length >= 2 && pos + neg === fs.length && (!pos || !neg)) return;
+      var a = to2D(pl, e.a), b = to2D(pl, e.b);
+      if (d2(a, b) < eps) return;
+      if (opts.sources && opts.sources.length && !curveOf(e) && edgeKind(e, kind, F) !== 'line') chords.push({ e: e, at: chords.length, known: true });
+      var ka = k2(a), kb = k2(b), key = ka < kb ? ka + '|' + kb : kb + '|' + ka;
+      if (seen.has(key)) return;
+      seen.set(key, 1);
+      cands.push({ a: a, b: b, e: e, ts: [] });
+    });
+    if (!cands.length) return { ok: false, error: 'The silhouette could not be found.', entities: [], loops: [] };
+    // the edges of walls extruded from a sketch ellipse or spline: that curve
+    chordChains(chords).forEach(function (ch) {
+      (sourceParts(ch.pts, ch.closed, opts.sources, pl) || []).forEach(function (pt) { if (pt.m) for (var i = pt.i0; i < pt.i1; i++) srcOf.set(chords[ch.idx[i % ch.idx.length]].e, pt.m); });
+    });
+    // cut where they cross or touch one another
+    var CG = gridOf(cands.length), stamp = new Int32Array(cands.length).fill(-1);
+    cands.forEach(function (c, i) { c.box = [Math.min(c.a[0], c.b[0]), Math.min(c.a[1], c.b[1]), Math.max(c.a[0], c.b[0]), Math.max(c.a[1], c.b[1])]; gridAdd(CG, c.box, i); });
+    function param(c, p) { var dx = c.b[0] - c.a[0], dy = c.b[1] - c.a[1]; return ((p[0] - c.a[0]) * dx + (p[1] - c.a[1]) * dy) / (dx * dx + dy * dy); }
+    function offLine(c, p) { var dx = c.b[0] - c.a[0], dy = c.b[1] - c.a[1]; return Math.abs((p[0] - c.a[0]) * dy - (p[1] - c.a[1]) * dx) / Math.hypot(dx, dy); }
+    function cutAt(c, t) { var L = d2(c.a, c.b); if (t * L > eps && (1 - t) * L > eps) c.ts.push(t); }
+    cands.forEach(function (c, i) {
+      var r = cellRange(CG, c.box);
+      for (var x = r[0]; x <= r[2]; x++) for (var y = r[1]; y <= r[3]; y++) {
+        var l = CG.cells.get(x * 1024 + y);
+        if (!l) continue;
+        for (var q = 0; q < l.length; q++) {
+          var j = l[q];
+          if (j <= i || stamp[j] === i) continue;
+          stamp[j] = i;
+          var o = cands[j];
+          if (o.box[0] > c.box[2] + eps || o.box[2] < c.box[0] - eps || o.box[1] > c.box[3] + eps || o.box[3] < c.box[1] - eps) continue;
+          // an end of one on the other, then a true crossing
+          var touched = false;
+          [[c, o.a], [c, o.b], [o, c.a], [o, c.b]].forEach(function (pr) {
+            if (offLine(pr[0], pr[1]) > eps) return;
+            var t = param(pr[0], pr[1]);
+            if (t > 0 && t < 1) { cutAt(pr[0], t); touched = true; }
+          });
+          if (touched) continue;
+          var dx1 = c.b[0] - c.a[0], dy1 = c.b[1] - c.a[1], dx2 = o.b[0] - o.a[0], dy2 = o.b[1] - o.a[1], den = dx1 * dy2 - dy1 * dx2;
+          if (Math.abs(den) < 1e-14 * Math.hypot(dx1, dy1) * Math.hypot(dx2, dy2)) continue;
+          var t1 = ((o.a[0] - c.a[0]) * dy2 - (o.a[1] - c.a[1]) * dx2) / den, t2 = ((o.a[0] - c.a[0]) * dy1 - (o.a[1] - c.a[1]) * dx1) / den;
+          if (t1 > 0 && t1 < 1 && t2 > 0 && t2 < 1) { cutAt(c, t1); cutAt(o, t2); }
+        }
+      }
+    });
+    // the pieces with the body on one side only, turned so the body is on their left
+    var pieces = [], pseen = new Map();
+    cands.forEach(function (c) {
+      var ts = [0].concat(c.ts.sort(function (a, b) { return a - b; }), [1]), dx = c.b[0] - c.a[0], dy = c.b[1] - c.a[1], L = Math.hypot(dx, dy), nx = -dy / L, ny = dx / L, h = 4 * eps;
+      for (var i = 0; i + 1 < ts.length; i++) {
+        if ((ts[i + 1] - ts[i]) * L <= eps) continue;
+        var tm = (ts[i] + ts[i + 1]) / 2, mid = [c.a[0] + dx * tm, c.a[1] + dy * tm];
+        var left = covered([mid[0] + nx * h, mid[1] + ny * h]), right = covered([mid[0] - nx * h, mid[1] - ny * h]);
+        if (left === right) continue;
+        var p0 = [c.a[0] + dx * ts[i], c.a[1] + dy * ts[i]], p1 = [c.a[0] + dx * ts[i + 1], c.a[1] + dy * ts[i + 1]];
+        if (ts[i] === 0) p0 = c.a;
+        if (ts[i + 1] === 1) p1 = c.b;
+        var a = left ? p0 : p1, b = left ? p1 : p0, key = k2(a) + '|' + k2(b);
+        if (pseen.has(key)) continue;
+        pseen.set(key, 1);
+        pieces.push({ a: a, b: b, ka: k2(a), kb: k2(b), e: c.e, whole: ts.length === 2, used: false });
+      }
+    });
+    // loops: from a piece's end on along the piece that turns most to the left
+    var from = new Map();
+    pieces.forEach(function (p, i) { var l = from.get(p.ka); if (l) l.push(i); else from.set(p.ka, [i]); });
+    // A piece shorter than the two points it is judged by (a mesh corner beside a crossing) can be kept though it leads
+    // nowhere, or be lost. A piece that leads nowhere is taken off again and the walk goes on from the corner before it;
+    // what makes no loop that way is walked once more with gaps of up to BRIDGE between one piece and the next.
+    var loops = [], BRIDGE = Math.max(NEAR_V, 20 * eps);
+    [false, true].forEach(function (bridge) {
+      var dead = [];
+      pieces.forEach(function (p0, i0) {
+        if (p0.used) return;
+        var loop = [p0], done = false;
+        p0.used = true;
+        while (loop.length) {
+          var p = loop[loop.length - 1], best;
+          if (p.kb === loop[0].ka && loop.length > 1) { done = true; break; }
+          best = nextPiece(p, bridge ? loop[0] : null);
+          if (best === 'closed') { done = loop.length > 1; break; }
+          if (best) { best.used = true; loop.push(best); continue; }
+          // nothing goes on from here: the walk may have run into a loop from a piece that led onto it
+          for (var j = loop.length - 2; j > 0; j--) if (loop[j].ka === p.kb) break;
+          if (j > 0) { dead = dead.concat(loop.splice(0, j)); done = true; break; }
+          dead.push(loop.pop());
+        }
+        if (!done) { dead = dead.concat(loop); return; }
+        if (bridge) {
+          // (two such pieces side by side are no outline)
+          var per = 0;
+          loop.forEach(function (q) { per += d2(q.a, q.b); });
+          if (Math.abs(areaOf(loop)) < BRIDGE * per / 4) return;
+        }
+        loops.push(loop);
+      });
+      if (!bridge) dead.forEach(function (p) { p.used = false; });
+    });
+    // the unused piece that goes on from p's end, turning most to the left; first given: also one that starts within
+    // BRIDGE of it, or 'closed' when that is where the loop began
+    function nextPiece(p, first) {
+      var l = (from.get(p.kb) || []).map(function (q) { return pieces[q]; }).filter(function (o) { return !o.used; }), best = null, bt = -Infinity, bd = BRIDGE;
+      l.forEach(function (o) {
+        var ux = p.b[0] - p.a[0], uy = p.b[1] - p.a[1], wx = o.b[0] - o.a[0], wy = o.b[1] - o.a[1], t = Math.atan2(ux * wy - uy * wx, ux * wx + uy * wy);
+        if (t > bt) { bt = t; best = o; }
+      });
+      if (best || !first) return best;
+      if (first !== p && d2(first.a, p.b) <= bd) { bd = d2(first.a, p.b); best = 'closed'; }
+      pieces.forEach(function (o) { if (!o.used && d2(o.a, p.b) < bd) { bd = d2(o.a, p.b); best = o; } });
+      return best;
+    }
+    if (!loops.length) return { ok: false, error: 'The silhouette could not be found.', entities: [], loops: [] };
+    function areaOf(loop) { var s = 0; loop.forEach(function (p) { s += p.a[0] * p.b[1] - p.b[0] * p.a[1]; }); return s / 2; }
+    function inside(pt, loop) {
+      var odd = false;
+      loop.forEach(function (p) { var A = p.a, B = p.b; if ((A[1] > pt[1]) !== (B[1] > pt[1]) && pt[0] < (B[0] - A[0]) * (pt[1] - A[1]) / (B[1] - A[1]) + A[0]) odd = !odd; });
+      return odd;
+    }
+    var info = loops.map(function (l) { return { loop: l, area: areaOf(l) }; });
+    if (opts.external) {
+      info = info.filter(function (a) {
+        if (a.area <= 0) return false;
+        var m = [(a.loop[0].a[0] + a.loop[0].b[0]) / 2, (a.loop[0].a[1] + a.loop[0].b[1]) / 2];
+        return !info.some(function (b) { return b !== a && b.area > a.area && inside(m, b.loop); });
+      });
+    }
+    info.sort(function (a, b) { return Math.abs(b.area) - Math.abs(a.area); });
+    var entities = [], outLoops = [];
+    info.forEach(function (it) {
+      var ents = loopOfPieces(it.loop);
+      ents.forEach(function (e) { entities.push(e); });
+      outLoops.push({ area: it.area, count: ents.length });
+    });
+    return { ok: entities.length > 0, entities: entities, loops: outLoops, error: entities.length ? null : 'The silhouette could not be found.' };
+
+    // the entities of one loop of pieces (in order, each ending where the next starts)
+    function loopOfPieces(loop) {
+      var n = loop.length, i;
+      // what each piece is: a part of a circle record ('rec'), a straight edge ('line') or a chord of something else
+      loop.forEach(function (p) {
+        var C = curveOf(p.e);
+        p.rec = null; p.rk = null; p.lab = 'chord'; p.known = false;
+        if (C) {
+          var dn = Math.abs(dot(unit(C.normal), nrm));
+          if (dn < 1e-9) p.lab = 'line';
+          else {
+            // (the near and the far rim of a round wall are two records of one circle in the sketch: one run, or an arc
+            // whose pieces came now from one rim and now from the other was cut into several arcs)
+            var c2 = to2D(pl, C.center), ax = unit(sub(C.normal, scale(nrm, dot(C.normal, nrm)))), a2 = to2D(pl, add(pl.origin, ax)), o2 = to2D(pl, pl.origin), sg = (a2[0] - o2[0]) < -1e-9 || (Math.abs(a2[0] - o2[0]) <= 1e-9 && (a2[1] - o2[1]) < 0) ? -1 : 1;
+            p.rec = C; p.lab = 'rec';
+            p.rk = [Math.round(c2[0] * 1e7), Math.round(c2[1] * 1e7), Math.round(C.radius * 1e7), Math.round(dn * 1e7), Math.round(sg * (a2[0] - o2[0]) * 1e6), Math.round(sg * (a2[1] - o2[1]) * 1e6)].join(',');
+          }
+          return;
+        }
+        var sm = srcOf.get(p.e);
+        if (sm) { p.lab = 'src'; p.rec = sm; p.rk = sm.key; return; }
+        var ek = edgeKind(p.e, kind, F);   // (a cylinder's limb seen from the side is one of its rulings: a line)
+        if (ek === 'line') { p.lab = 'line'; return; }
+        p.known = ek === 'curve';
+      });
+      // start where the kind of piece changes, so no run is cut in two
+      var st = 0;
+      function same(a, b) { return a.lab === b.lab && a.rk === b.rk && (a.lab !== 'line'); }
+      for (i = 0; i < n; i++) if (!same(loop[(i + n - 1) % n], loop[i])) { st = i; break; }
+      var seq = loop.slice(st).concat(loop.slice(0, st)), out = [], s = 0;
+      while (s < n) {
+        var e = s;
+        while (e + 1 < n && same(seq[e], seq[e + 1])) e++;
+        var run = seq.slice(s, e + 1), whole = run.length === n && same(seq[n - 1], seq[0]);
+        if (run[0].lab === 'line') { var ln = runEntity({ t: 'line', a: run[0].a, b: run[0].b }); if (ln) out.push(tagEnds(withSrc(ln, null), run[0].a, run[0].b, run[0].a, run[0].b)); }
+        else if (run[0].lab === 'rec') recRun(run, whole, out);
+        else if (run[0].lab === 'src') {
+          var sm = run[0].rec, zA = run[0].a, zB = run[e - s].b, sp = whole ? sm.ent : sourcePart(sm, zA, zB, run.length > 1 ? run[run.length >> 1].a : [(zA[0] + zB[0]) / 2, (zA[1] + zB[1]) / 2]);
+          if (sp && whole) { sp = JSON.parse(JSON.stringify(sp)); out.push(withSrc(sp, null)); }
+          else if (sp) out.push(tagEnds(withSrc(sp, null), zA, zB, zA, zB));
+        }
+        else {
+          var P = run.map(function (p) { return p.a; });
+          if (!whole) P.push(run[run.length - 1].b);
+          curveRuns(P, whole, { known: run.every(function (p) { return p.known; }) }).forEach(function (o) { var en = runEntity(o); if (en) out.push(tagEnds(withSrc(en, null), P[o.i0 % P.length], P[o.i1 % P.length], P[o.i0 % P.length], P[o.i1 % P.length])); });
+        }
+        s = e + 1;
+      }
+      mergeArcs(out);
+      // the pieces were cut where the chords cross: each entity ends where its curve crosses the next one's
+      for (i = 0; i < out.length && out.length > 1; i++) {
+        var E1 = out[i], E2 = out[(i + 1) % out.length];
+        if (!E1._v || !E2._v) continue;
+        // (a gap the walk stepped over: the two nearest ends)
+        if (out.length > 2 && ![0, 1].some(function (a) { return [0, 1].some(function (b) { return k2(E1._v[a]) === k2(E2._v[b]); }); })) {
+          var gp = null, gd = BRIDGE;
+          [0, 1].forEach(function (a) { [0, 1].forEach(function (b) { var d = d2(E1._v[a], E2._v[b]); if (d <= gd) { gd = d; gp = [a, b]; } }); });
+          if (gp) joinPair(E1, gp[0], E2, gp[1]);
+          continue;
+        }
+        for (var ka = 0, done = false; ka < 2 && !done; ka++) for (var kb = 0; kb < 2 && !done; kb++) if (k2(E1._v[ka]) === k2(E2._v[kb]) && !(out.length === 2 && E1._jn && E1._jn[ka])) {
+          joinPair(E1, ka, E2, kb);
+          if (out.length === 2) { hidden(E1, '_jn', { }); E1._jn[ka] = 1; hidden(E2, '_jn', { }); E2._jn[kb] = 1; }
+          done = true;
+        }
+      }
+      return joinLines(out);
+    }
+    // neighbours in a loop that are parts of one circle or one ellipse are one entity (a round wall in several faces,
+    // some of its chords in no record: a boss on a plate's edge came in as three arcs)
+    function mergeArcs(out) {
+      for (var i = 0; i < out.length && out.length > 1; i++) {
+        var j = (i + 1) % out.length, a = out[i], b = out[j];
+        if (a.t !== b.t || (a.t !== 'arc' && a.t !== 'pellipse') || !a._v || !b._v) continue;
+        if ((a.t === 'arc' ? ['cx', 'cy', 'r'] : ['cx', 'cy', 'rx', 'ry', 'rot']).some(function (k) { return Math.abs(a[k] - b[k]) > 2e-6 * Math.max(1, a.r || a.rx); })) continue;
+        var u = k2(a._v[1]) === k2(b._v[0]) ? [a, b] : k2(b._v[1]) === k2(a._v[0]) ? [b, a] : null, sw = (a.a1 - a.a0) + (b.a1 - b.a0);
+        if (!u || sw > 360 + 1e-3) continue;
+        var m = JSON.parse(JSON.stringify(a));
+        m.a0 = u[0].a0; m.a1 = r9(m.a0 + sw);
+        if (sw > 360 - 1e-3 && k2(u[1]._v[1]) === k2(u[0]._v[0])) { delete m.a0; delete m.a1; m.t = a.t === 'arc' ? 'circle' : 'ellipse'; }
+        else hidden(m, '_v', [u[0]._v[0], u[1]._v[1]]);
+        out[i] = withSrc(m, null); out.splice(j, 1);
+        i = -1;
+      }
+    }
+    // a run of pieces of one circle record: the circle / arc (square on) or the ellipse / partial ellipse (tilted)
+    function recRun(run, whole, out) {
+      var C = run[0].rec, yd = crs(C.normal, C.xdir), sq = Math.abs(Math.abs(dot(unit(C.normal), nrm)) - 1) < 1e-6;
+      if (whole) { var w = recordEntity({ center: C.center, normal: C.normal, radius: C.radius, xdir: C.xdir, a0: 0, a1: TAU }, pl, null); if (w) out.push(w); return; }
+      // the record's angle of a point of the sketch: for a tilted circle through the ellipse it projects to
+      var el = sq ? null : K.circleEllipse(pl, { c: C.center, n: C.normal, r: C.radius, x: C.xdir, y: yd, full: true }), c2 = to2D(pl, C.center);
+      function ang(p) {
+        if (sq) return Math.atan2(p[1] - c2[1], p[0] - c2[0]);
+        var rot = el.rot / DEG, cr = Math.cos(rot), sr = Math.sin(rot), ux = p[0] - el.cx, uy = p[1] - el.cy;
+        return Math.atan2((-sr * ux + cr * uy) / el.ry, (cr * ux + sr * uy) / el.rx);
+      }
+      var A = ang(run[0].a), B = ang(run[run.length - 1].b), M = ang(run.length > 1 ? run[0].b : [(run[0].a[0] + run[0].b[0]) / 2, (run[0].a[1] + run[0].b[1]) / 2]);
+      var dm = M - A;
+      while (dm > Math.PI) dm -= TAU;
+      while (dm < -Math.PI) dm += TAU;
+      var a0 = dm > 0 ? A : B, a1 = dm > 0 ? B : A;
+      while (a1 <= a0 + 1e-12) a1 += TAU;
+      var en;
+      if (sq) en = runEntity({ t: 'arc', c: c2, r: C.radius, a0: a0, a1: a1 });
+      else en = runEntity({ t: 'pellipse', cx: el.cx, cy: el.cy, rx: el.rx, ry: el.ry, rot: el.rot / DEG, a0: a0, a1: a1 });
+      if (en) out.push(tagEnds(withSrc(en, null), run[0].a, run[run.length - 1].b, run[0].a, run[run.length - 1].b));
+    }
+  }
+
+  K.edgeEntities = edgeEntities; K.loopEntities = loopEntities; K.silhouetteEntities = silhouetteEntities; K.curveRuns = curveRuns;
+  K.sketchSources = sketchSources; K.edgeRun = edgeRun;
 })(Kernel, Kernel._);

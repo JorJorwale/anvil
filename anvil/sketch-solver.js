@@ -5896,9 +5896,22 @@ var SketchSolver = (function () {
     var n = items.length, out = [];
     for (var k = 0; k < (closed ? n : n - 1); k++) {
       var a = items[k], b = items[(k + 1) % n], P = itemPts(E[a.i], a.dir)[1], ta = itemTan(E[a.i], a.dir, P), tb = itemTan(E[b.i], b.dir, itemPts(E[b.i], b.dir)[0]);
-      out.push(Math.abs(crs(ta, tb)) < 1e-6 && dot(ta, tb) > 0 ? 't' : 'x');
+      var x = Math.abs(crs(ta, tb)), fwd = dot(ta, tb) > 0;
+      out.push(x < 1e-6 && fwd ? 't' : fwd && x < nearTangent(E[a.i], E[b.i]) ? 'n' : 'x');
     }
     return out;
+  }
+  // rfRK: join 'n', an arc that runs on into its neighbour all but smoothly. The numbers of a converted edge are
+  // rounded to 1e-6, so the side of a slanted slot and its round end miss being tangent by up to 1e-6 / the radius
+  // (.0006 for a slot .02 wide). As a corner ('x') their offsets cross somewhere else, sqrt(2 r gap) along, or not at
+  // all: Offset Entities of a face with a 1/4 in slot was refused at half of the slot's angles ("a corner cannot be
+  // made"). Such a join is smooth: both copies end at the offset of the shared point on the arc's copy, which keeps
+  // its centre and its ends' angles. How far off tangent still counts: .001 (1/17 of a degree), more for an arc or a
+  // line so small that rounding alone turns it further, never more than .02.
+  function nearTangent(a, b) {
+    if (a.t !== 'arc' && b.t !== 'arc') return 0;   // two lines: their offsets cross at the corner, however flat it is
+    var size = Math.min(a.t === 'arc' ? a.r : len([a.x2 - a.x1, a.y2 - a.y1]), b.t === 'arc' ? b.r : len([b.x2 - b.x1, b.y2 - b.y1]));
+    return Math.min(0.02, Math.max(1e-3, 1e-5 / Math.max(size, 1e-12)));
   }
   // the offset copies of a chain at signed distance d, one per item, or null when a corner cannot be made (too large)
   function chainOffsetGeom(E, items, closed, d, joins) {
@@ -5914,6 +5927,7 @@ var SketchSolver = (function () {
     for (k = 0; k < (closed ? n : n - 1); k++) {
       var k2 = (k + 1) % n, P = pts[k][1], qa = itemOffsetPt(E[items[k].i], items[k].dir, P, d), qb = itemOffsetPt(E[items[k2].i], items[k2].dir, pts[k2][0], d);
       if (joins[k] === 't') { corner.push([qa, qb]); continue; }
+      if (joins[k] === 'n') { var qn = E[items[k2].i].t === 'arc' ? qb : qa; corner.push([qn, qn]); continue; }
       var hits = carrierMeet(carr[k], carr[k2]);
       if (!hits.length) return null;
       var m = [(qa[0] + qb[0]) / 2, (qa[1] + qb[1]) / 2], h = hits[0];
@@ -6025,12 +6039,26 @@ var SketchSolver = (function () {
   }
   // The chains among line / arc entities `idx` (joined end to end by geometry, never through a branch). With expand
   // (Select chain), a chain grows through the rest of the sketch's lines and arcs as well. [{ items, closed }]
+  // What is selected comes first (chainNext): two selected entities that meet are one chain whatever else of the sketch
+  // ends at their corner. The outline of a face offset a second time has the first offset's bases lying under it, and
+  // a centreline may be drawn to one of its corners: every corner then held three or four ends, each edge was a chain
+  // of its own (11 Offset relations and 13 dimensions for a plate, the corners open).
+  // chainNext(at, cur, inSel) -> the entity the chain goes on to from `cur` at a corner where the entities `at`
+  // end, or -1: the one other selected entity when cur is selected; with none selected there, the one other entity.
+  function chainNext(at, cur, inSel) {
+    var o = -1, so = -1, no = 0, ns = 0;
+    for (var q = 0; q < at.length; q++) { if (at[q] === cur) continue; o = at[q]; no++; if (inSel[at[q]]) { so = at[q]; ns++; } }
+    if (inSel[cur] && ns) return ns === 1 ? so : -1;
+    return no === 1 ? o : -1;
+  }
+  function selMap(idx) { var m = {}; idx.forEach(function (i) { m[i] = true; }); return m; }
   function offsetChains(sketch, idx, expand) {
     var E = sketch.entities, pool = expand ? E.map(function (e, i) { return i; }).filter(function (i) { return curveEnt(E[i]); }) : idx.filter(function (i) { return curveEnt(E[i]); });
     var nodes = [], ends = {};
     function node(p) { for (var q = 0; q < nodes.length; q++) if (nearPt(nodes[q].p, p, joinTol(p))) return q; nodes.push({ p: p, at: [] }); return nodes.length - 1; }
     pool.forEach(function (i) { var a = node(endOf(E[i], 'p1')), b = node(endOf(E[i], 'p2')); ends[i] = [a, b]; nodes[a].at.push(i); if (b !== a) nodes[b].at.push(i); });
-    function next(nd, cur) { var at = nodes[nd].at; return at.length === 2 ? (at[0] === cur ? at[1] : at[0]) : -1; }
+    var inSel = selMap(idx);
+    function next(nd, cur) { return chainNext(nodes[nd].at, cur, inSel); }
     var used = {}, out = [];
     idx.forEach(function (s) {
       if (!curveEnt(E[s]) || used[s] || !ends[s]) return;
