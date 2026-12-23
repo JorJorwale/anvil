@@ -173,7 +173,7 @@
         [[fO, 'OpenCascade\'s solid'], [fK, 'Anvil\'s own solid']].forEach(function (x) {
           var cw = cutA(x[0]);
           if (cw.length !== (rjA[5] ? 1 : 0) || x[0].warnings.length !== cw.length) whyA.push(x[1] + ': ' + (x[0].warnings.join(' | ') || 'no warning'));
-          else if (cw.length && !/the bend of Edge-Flange1 .* on the outside of the bend and .* on the inside\. The flat pattern shows /.test(cw[0])) whyA.push(x[1] + ': ' + cw[0]);
+          else if (cw.length && !/the bend of Edge-Flange1 .* on the outside of the bend and .* on the inside\. On the bend, the flat pattern shows /.test(cw[0])) whyA.push(x[1] + ': ' + cw[0]);
         });
         if (hO.length !== 1 || !(hO[0] > rjA[2][0] && hO[0] < rjA[2][1])) whyA.push('OpenCascade\'s solid: holes ' + JSON.stringify(hO) + ', expected one of ' + rjA[2].join(' to '));
         if (hK.length !== 1 || !(hK[0] > rjA[3][0] && hK[0] < rjA[3][1])) whyA.push('Anvil\'s own solid: holes ' + JSON.stringify(hK) + ', expected one of ' + rjA[3].join(' to '));

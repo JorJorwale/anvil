@@ -105,7 +105,7 @@ async function main(argv) {
     run: async () => pageResult(await runLogged('smoke', [path.join(HERE, 'ui-smoke.js'), base + '/tests/ui-smoke.html', '--port', String(dbgPort), '--timeout', '900', '--shards', String(shards), '--json', smokeJson].concat(slowest ? ['--slowest', String(slowest)] : []), logDir), smokeJson) });
   // the occt page's Chrome idles while OpenCascade's worker builds: one slot (measured below 1.2 cores; a smoke Chrome 1.8)
   if (!skip.has('occt') && occtHere) tasks.push({ name: 'occt', label: 'occt-tests page', slots: 1, est: recS.occt || 190,
-    run: async () => pageResult(await runLogged('occt', [path.join(HERE, 'ui-smoke.js'), base + '/tests/occt-tests.html', '--port', String(dbgPort + shards), '--timeout', '900', '--json', occtJson], logDir), occtJson) });
+    run: async () => pageResult(await runLogged('occt', [path.join(HERE, 'ui-smoke.js'), base + '/tests/occt-tests.html', '--port', String(dbgPort + shards), '--timeout', '1500', '--json', occtJson], logDir), occtJson) });
   if (!skip.has('ex-occt') && occtHere) tasks.push({ name: 'ex-occt', label: 'example --all --occt', slots: 1, est: recS['ex-occt'] || 90,
     run: async () => exampleResult(await runLogged('ex-occt', [path.join(HERE, 'anvil.js'), 'example', '--all', '--occt'], logDir)) });
   if (!skip.has('examples')) tasks.push({ name: 'examples', label: 'example --all', slots: 1, est: recS.examples || 30,

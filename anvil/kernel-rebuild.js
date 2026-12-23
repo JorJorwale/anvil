@@ -1201,6 +1201,43 @@
       }
       return { tool: tool, warning: warning };
     }
+    // rfRM: a pattern / mirror of a Normal Cut across a bend. Copies of the seed's own tool (its walls made for the
+    // seed's place on the bend) cut the wrong shape where they are turned round or leave the bend, take too much where
+    // they stand close (6 holes along an Edge Flange's bend: 402 mm3 for 265) and leave hairline cracks. So all copies
+    // are cut at once as one Normal Cut of the plain copies, as a sketch with all the holes is; the copied tool, and
+    // then prisms alone (the bends' developed metal left out), only when that does not close. Of ways that all leave
+    // open edges, the one with the fewest. -> { tool, trial }, or null (not such a pattern)
+    function familyNormalCut(f, tool) {
+      if (!model.sheet || ctx.bodies.length !== 1 || cutScope(f, 1).length !== 1) return null;
+      var chain = [], g = f, d = 0, tools = {}, k, body = ctx.bodies[0], best = null;
+      while (g && isFamilyFeature(g) && !(g.type === 'mirror' && g.body) && d++ < 8) { chain.unshift(g); g = findFeature(model, g.feature); }
+      if (!g || g.type !== 'extrude' || !g.normalCut || !ctx.tools[g.id]) return null;
+      if (!ctx.tools[g.id]._nc && !(ctx.flanges[g.id] || []).some(function (r) { return r && r.kind === 'normalCutFoot'; })) return null;
+      var raw = null, dir = null;
+      try {
+        for (k in ctx.tools) tools[k] = ctx.tools[k];
+        var c2 = Object.create(ctx); c2.tools = tools;
+        tools[g.id] = buildTool(g, model, ctx);
+        chain.forEach(function (q) { tools[q.id] = buildTool(q, model, c2); });
+        raw = tools[f.id];
+        var sk = ctx.sketches[g.sketch] || findFeature(model, g.sketch), n = resolvePlane(sk.plane, model, ctx.planes).n;
+        dir = g.dir2 || g.end === 'mid' ? null : (g.reverse ? scale(n, -1) : n.slice());
+        // (one direction for all copies, or none: a circular pattern about the cut's own direction keeps it)
+        if (dir && chain.some(function (q) { return familyMaps(q, ctx).some(function (m) { return len(sub(sub(m(dir), m([0, 0, 0])), dir)) > 1e-9; }); })) dir = null;
+      } catch (e) { return null; }
+      if (!raw) return null;
+      for (var t = 0; t < 3; t++) {
+        try {
+          var way = t === 1 ? tool : _.normalCutTool(raw, body, model, dir, t ? null : ctx.flanges);
+          if (!way || way === raw) continue;
+          if (t !== 1 && way._nc) way._nc.of = body;
+          var tr = cutTrial(way, f), nb = tr.res[0].nb, op = tr.changed && nb.polygons.length ? K.meshQuality(K.meshFromBody(nb)).openEdges : Infinity;
+          if (op < (best ? best.open : Infinity)) best = { tool: way, trial: tr, open: op };
+          if (!op) break;
+        } catch (e) { /* the next way */ }
+      }
+      return best;
+    }
     // the body a face- or edge-picked feature works on: the one nearest its first pick (body 0 without a pick);
     // ctx.body is pointed at it for the builder, and the result goes back into the same slot with putBody
     function pickBody(f) {
@@ -1625,7 +1662,9 @@
             if (!made) break;
             var tool = made.tool, trial = null;
             if (cut) {
-              trial = cutTrial(tool, f);
+              var fnc = isFamilyFeature(f) ? familyNormalCut(f, tool) : null;   // rfRM
+              if (fnc) tool = fnc.tool;
+              trial = fnc ? fnc.trial : cutTrial(tool, f);
               if (autoDir && !trial.changed) {
                 f.reverse = true;
                 var made2 = cutToolFor(f, cut), trial2 = made2 ? cutTrial(made2.tool, f) : null;

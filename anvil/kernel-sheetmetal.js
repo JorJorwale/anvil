@@ -1040,10 +1040,10 @@
       if (ed.ends[0].relief || ed.ends[1].relief) rec.reliefs = ed.ends.map(function (en) { return en.relief || null; });
       // a Miter Flange's square end: the flat is a square notch, the strip's end straight at the wall's (SolidWorks): the
       // same field as a Closed Corner's cut end, flagged `square` because the bend's taper is not in the flat
-      if (ed.ends[0].square || ed.ends[1].square) rec.ccEnds = ed.ends.map(function (en) { return en.square ? { t0: en.square.ext, ext: en.square.ext, square: true } : null; });
+      if (ed.ends[0].square || ed.ends[1].square) rec.ccEnds = ed.ends.map(function (en) { return en.square ? { t0: en.square.ext, ext: en.square.ext, square: true, base: en.square.base || 0 } : null; });
       // lane rfIS: SolidWorks' edge-flange mitre: per end, the wall's mitre line on its inside face as τ past the end
       // (ext at the wall's start, slope per unit of wall), run on straight across the bend zone in the flat
-      if (ed.ends[0].swMiter || ed.ends[1].swMiter) rec.miterLines = ed.ends.map(function (en) { return en.swMiter ? { ext: en.swMiter.ext, slope: en.swMiter.slope, tB: en.swMiter.tB } : null; });
+      if (ed.ends[0].swMiter || ed.ends[1].swMiter) rec.miterLines = ed.ends.map(function (en) { return en.swMiter ? { ext: en.swMiter.ext, slope: en.swMiter.slope, tB: en.swMiter.tB, cos: !!f.swJoin } : null; });
       // cutouts: the voids that cross the bend (bendVoids), as loops of [d, τ]: d from the (trimmed) edge line across the
       // flat strip, τ along the edge from a toward b; flatPattern cuts them from the blank where the flat put them
       if (ed.cutouts && ed.cutouts.length) rec.cutouts = ed.cutouts;
@@ -1213,11 +1213,11 @@
   // lane mitreplane (rfKC): that 3-chord polyline read at the bend's own zone lines (n = wrapRegion's zones, 8 at 90°),
   // so every corner of the end lies on both cylinders (folded volume within 2e-6 of the 3 chords): the 3 chords' own
   // corners sat inside facets (5e-4 off the true bend) and the STEP writer wrote the whole bend as facets.
+  function miterTaperAt(u) { var j = Math.min(2, Math.floor(u * 3)), f = u * 3 - j, a = Math.sin(Math.PI / 6 * j), b = Math.sin(Math.PI / 6 * (j + 1)); return a + (b - a) * f; }
   function miterTaper(BA, tB, tW, ov, n) {
     var pts = [[-ov, tB]], e = (tW - tB) * 0.1;
-    function at3(u) { var j = Math.min(2, Math.floor(u * 3)), f = u * 3 - j, a = Math.sin(Math.PI / 6 * j), b = Math.sin(Math.PI / 6 * (j + 1)); return a + (b - a) * f; }
     n = n || 3;
-    for (var k = 0; k <= n; k++) pts.push([k === n ? BA : BA * k / n, tB + (tW - tB) * at3(k / n)]);
+    for (var k = 0; k <= n; k++) pts.push([k === n ? BA : BA * k / n, tB + (tW - tB) * miterTaperAt(k / n)]);
     pts.push([BA, tW + e], [-ov, tW + e]);
     return signedArea(pts) < 0 ? pts.reverse() : pts;
   }
@@ -3527,12 +3527,47 @@
     // one piece is a notch of its own. A notch reaching the band's edges is pushed eps past them so it meets the hole
     // in the base or the wall without a hair of a web (the strip overlaps both by eps). Nothing comes back when the
     // mesh has no facet on that surface (a curved OpenCascade face), so the strip stays what it was.
-    function bendSurfaceNotches(fi, Rt, BA, eps) {
+    // lane bendcut (rfRM): ends: the strip's two ends. A mitred one (surf) is not at the edge's end point: the bend's surface
+    // stops on its own line there, and the flat strip on another (the wall's line run on straight). The band looked at runs
+    // to the surface's line, so the mitre itself is no gap, and a cut through that end is taken out to the strip's end.
+    function bendSurfaceNotches(fi, Rt, BA, eps, ends) {
       var A = fi.angle, ax = norm(cross(fi.o, fi.u)), C = add(fi.origin, scale(fi.u, fi.R));
       var dir = sub(fi.b, fi.a), len = Math.hypot(dir[0], dir[1], dir[2]);
       if (!(len > 1e-9) || !(A > 1e-6) || !(BA > 1e-9) || !(Rt > 0)) return [];
       dir = scale(dir, 1 / len);
-      var atol = 1e-3, band = [[0, 0], [BA, 0], [BA, len], [0, len]];
+      var atol = 1e-3, mit = (ends || []).map(function (r) { return r.mitred && r.surf ? r : null; });
+      if (!mit.length) mit = [null, null];
+      function endTau(kk, s, Rs) { var past = mit[kk] ? mit[kk].surf(Math.max(0, Math.min(1, s / BA)), Rs) : 0; return kk ? len + past : -past; }
+      function bandOf(Rs) {
+        if (!mit[0] && !mit[1]) return [[0, 0], [BA, 0], [BA, len], [0, len]];
+        var nz = bendSegs(A, fi.R, fi.T), lo = [], hi = [];
+        for (var q = 0; q <= nz; q++) { var s = q === nz ? BA : BA * q / nz; if (mit[0] || !q || q === nz) lo.push([s, endTau(0, s, Rs)]); if (mit[1] || !q || q === nz) hi.push([s, endTau(1, s, Rs)]); }
+        return lo.concat(hi.reverse());
+      }
+      // the line a band's end runs on between its points (the bend's facets)
+      function onEnd(kk, p, Rs) {
+        if (!mit[kk]) return false;
+        var nz = bendSegs(A, fi.R, fi.T), u = Math.max(0, Math.min(nz, p[0] / BA * nz)), j = Math.min(nz - 1, Math.floor(u)), a = endTau(kk, BA * j / nz, Rs), b = endTau(kk, BA * (j + 1) / nz, Rs);
+        return Math.abs(p[1] - a - (b - a) * (u - j)) < 2 * FLAT_WELD;
+      }
+      // a gap along a mitred end thinner than 0.05 T on average is that end's own facets, no cut
+      function sliver(l, Rs) {
+        if (!l.some(function (p) { return onEnd(0, p, Rs) || onEnd(1, p, Rs); })) return false;
+        var d = 0;
+        l.forEach(function (p) { d = Math.max(d, Math.hypot(p[0] - l[0][0], p[1] - l[0][1])); });
+        return Math.abs(signedArea(l)) < 0.05 * fi.T * d;
+      }
+      // a cut through a mitred end: its points on the surface's line go to the strip's
+      function toStrip(l, Rs) {
+        if (!mit[0] && !mit[1]) return l;
+        return l.map(function (p) {
+          for (var kk = 0; kk < 2; kk++) if (onEnd(kk, p, Rs)) {
+            var r = mit[kk], past = r.curve ? r.t0 + r.curve.k * Math.sin(r.curve.A * p[0] / BA) : r.t0 + (r.ext - r.t0) * p[0] / BA;
+            return [p[0], kk ? len + past : -past];
+          }
+          return p;
+        });
+      }
       function polar(Q) { var d = sub(Q, C), po = dot(d, fi.o), pu = dot(d, fi.u); return { r: Math.hypot(po, pu), th: Math.atan2(po, -pu), tau: dot(sub(Q, fi.a), dir) }; }
       // (CW) both surfaces of the bend are read, the tracked one (Rt) and the other: a cut from the top face that bites
       // into an up-bend below the top takes only the bend's outside surface, so reading the tracked (inside) surface
@@ -3616,7 +3651,7 @@
         covered.push(signedArea(m) < 0 ? m.reverse() : m);
       });
       if (!covered.length) return [];
-      return mergeFlatRegions([[band]], covered, FLAT_WELD) || [];
+      return (mergeFlatRegions([[bandOf(Rs)]], covered, FLAT_WELD) || []).filter(function (l) { return !sliver(l, Rs); });
       }
       var Ro = Math.abs(Rt - fi.R) < 1e-9 * (1 + Rt) ? fi.R + fi.T : fi.R;
       var gapsT = surfaceGaps(Rt), gapsO = Ro > 0 ? surfaceGaps(Ro) : [], cutouts = fi.cutouts || [], tC = dot(sub(C, fi.a), dir);
@@ -3674,7 +3709,7 @@
           return [g.a, g.b].some(function (P, near) { var d = sub(P, E); return Math.hypot(d[0], d[1], d[2]) < reach && ((g.reliefs && g.reliefs[near]) || (g.ccEnds && g.ccEnds[near]) || (g.ibRound && !(fi.ibRound && fi.ibEnds && fi.ibEnds[kk] && !fi.ibEnds[kk].mitre))); });
         });
       }
-      corner = corner.map(function (c, kk) { return c && reliefAt(kk); });
+      corner = corner.map(function (c, kk) { return c && !mit[kk] && reliefAt(kk); });
       // (review 6) a gap that may be a cut made after the bend -> its middle point, else null (keep's tests before the probe)
       function cutGap(l) {
         // lane MJ: a clockwise loop is a hole of the gaps, an island of surface inside one, never a notch (a facet of the
@@ -3683,10 +3718,37 @@
         if (signedArea(l) < 0) return null;
         var q = loopInteriorPoint(l);
         if (!q || cutouts.some(function (cl) { return pointInPoly(q, cl); })) return null;
-        if (l.some(function (p) { return (p[1] < 1e-6 && corner[0]) || (p[1] > len - 1e-6 && corner[1]); })) return null;
+        if (atCorner(l)) return null;
         return q;
       }
+      function atCorner(l) { return l.some(function (p) { return (p[1] < 1e-6 && corner[0]) || (p[1] > len - 1e-6 && corner[1]); }); }
       function airAt(r, q) { var th = A * q[0] / BA; return !inBody(add(add(add(C, scale(fi.o, r * Math.sin(th))), scale(fi.u, -r * Math.cos(th))), scale(dir, q[1] - tC))); }
+      // lane bendcut (rfRM): a gap that is a hole made before the bend and a later cut that overlaps it: the gap less that
+      // hole (cutouts, exact already). It was dropped whole as the old hole's, and the later cut with it, unsaid. What the
+      // two outlines differ by themselves (under 0.05 T wide on average) is no cut. Asked only of a part with a cut made
+      // on the finished bend (cutLater): a counterbore made in the flat sheet or while the bend was unfolded opens wider
+      // on its own side than the through hole its cutout is, and that is the hole's own. What is left is drawn where it
+      // goes through the whole thickness (later); else flatBendCheck's comparison of the two surfaces speaks
+      var later = [];
+      function lessCutouts(gaps) {
+        if (!cutouts.length) return gaps;
+        // (no such cut: a gap round a cutout is that hole's own opening, however much wider)
+        if (!cutLater(fi)) return gaps.filter(function (l) { return !(signedArea(l) > 0) || atCorner(l) || !cutouts.some(function (cl) { var c = loopInteriorPoint(cl); return (c && pointInPoly(c, l)) || cl.some(function (p) { return pointInPoly(p, l); }); }); });
+        var out = [];
+        gaps.forEach(function (l) {
+          var q = signedArea(l) > 0 ? loopInteriorPoint(l) : null;
+          if (!q || !cutouts.some(function (cl) { return pointInPoly(q, cl); }) || atCorner(l)) { out.push(l); return; }
+          var rest = mergeFlatRegions([[l]], cutouts.map(function (cl) { return signedArea(cl) < 0 ? cl.slice().reverse() : cl; }), FLAT_WELD) || [];
+          rest = rest.filter(function (r) {
+            var d = 0;
+            r.forEach(function (p) { d = Math.max(d, Math.hypot(p[0] - r[0][0], p[1] - r[0][1])); });
+            return signedArea(r) > 0.05 * fi.T * d;
+          });
+          rest.forEach(function (r) { later.push(r); out.push(r); });
+        });
+        return out;
+      }
+      gapsT = lessCutouts(gapsT); gapsO = lessCutouts(gapsO);
       var qT = gapsT.map(cutGap), qO = gapsO.map(cutGap);
       function keep(q) { return !!q && airAt(fi.R + fi.T / 2, q); }
       // (CW2) the tracked surface's gaps first; the other surface adds only gaps the tracked one has nothing of (a cut
@@ -3694,12 +3756,16 @@
       // tracked footprint is the hole: on Anvil's faceted bend the far surface's hole steps at every facet (each
       // facet's prism goes along its own normal), and the union drew those steps into the flat (~90 points, a
       // stair along both sides of the strip)
-      var keptT = gapsT.filter(function (l, i) { return keep(qT[i]); });
-      var loops = keptT.concat(gapsO.filter(function (l, i) {
+      function kept(l, q) { return keep(q) && (later.indexOf(l) < 0 || (airAt(fi.R + 0.1 * fi.T, q) && airAt(fi.R + 0.9 * fi.T, q))); }
+      var keptT = gapsT.filter(function (l, i) { return kept(l, qT[i]); });
+      var keptO = gapsO.filter(function (l, i) {
         var q = qO[i];
-        if (!keep(q)) return false;
+        if (!kept(l, q)) return false;
         return !keptT.some(function (t) { return (q && pointInPoly(q, t)) || l.filter(function (p) { return pointInPoly(p, t); }).length * 2 > l.length; });
-      })), out = loops.slice();
+      }), loops = keptT.concat(keptO), drawn = keptT.map(function (l) { return toStrip(l, Rt); }).concat(keptO.map(function (l) { return toStrip(l, Ro); })), out = drawn.slice();
+      // (rfRM) a cut through a mitred end: the blank's corner runs on past the bend there, so its shape is not the part's
+      var mitres = [0, 1].filter(function (e) { function m(Rs) { return function (l) { return l.some(function (p) { return onEnd(e, p, Rs); }); }; } return keptT.some(m(Rt)) || keptO.some(m(Ro)); });
+      out.atMitre = mitres.length ? mitres : null;   // (the ends, 0 / 1, a cut goes through)
       // lane flatstep (rfRJ, review 6): what a cut across this bend opens on each surface of the bend, against what the
       // flat draws. The hole drawn is one surface's outline (above); the true one is the outline at mid-thickness, which
       // is not built. Where a cut is not normal to the sheet all along (a hole straight down across the bend, a
@@ -3751,8 +3817,23 @@
           out.push([[at, pi[1]], [at, pj[1]], [at + push, ext(pj, l[(j + 1) % n])], [at + push, ext(pi, l[(i + n - 1) % n])]]);
         }
       }
-      loops.forEach(function (l) { bridge(l, 0, -eps); bridge(l, BA, eps); });
+      drawn.forEach(function (l) { bridge(l, 0, -eps); bridge(l, BA, eps); });
       return out;
+    }
+    // (rfRM) cutLater(fi) -> the model has a cut made after the bend and with it folded (not between an Unfold of this bend and its Fold)
+    function cutLater(fi) {
+      var id = flangeIds[flanges.indexOf(fi)], made = !id, open = false, any = false;
+      model.features.forEach(function (g) {
+        if (g.suppressed || build.errors[g.id]) return;
+        if (id && String(g.id) === String(id.feature)) made = true;
+        else if (g.type === 'fold') open = false;
+        else if (g.type === 'unfold') {
+          var ub = ((build.flanges[g.id] || []).filter(function (r) { return r && r.kind === 'unfold'; })[0] || {}).bends;
+          open = !id || !ub || ub.some(function (b) { return b.unfolded && (!b.src || b.src === id.feature + ':' + id.index); });
+        }
+        else if (made && !open && (_.isCut(g, model) || g.type === 'hole')) any = true;
+      });
+      return any;
     }
     // (BW) a point-in-solid test of the part as built, made once per flat pattern (bendSurfaceNotches)
     var bodyTester = null;
@@ -3900,7 +3981,13 @@
           var r = { P: Q, dOut: dl > 1e-9 ? [(Q[0] - other[0]) / dl, (Q[1] - other[1]) / dl] : [0, 0], t0: 0, ext: 0, slope: 0, mitred: false };
           // lane DV: an end a Closed Corner cut (fi.ccEnds): straight from t0 at the bend's start to ext at its end
           var ce = fi.ccEnds && fi.ccEnds[kk];
-          if (ce && dl > 1e-9) { r.t0 = ce.t0; r.ext = ce.ext; r.tapered = true; if (ce.square) r.mitred = true; return r; }
+          if (ce && dl > 1e-9) {
+            r.t0 = ce.t0; r.ext = ce.ext; r.tapered = true;
+            // lane bendcut (rfRM): r.surf(u, Rs): where the folded bend's own surface of radius Rs ends, past the end point, at
+            // the fraction u of the bend: bendSurfaceNotches looks for cuts up to there. Here miterTaper's run
+            if (ce.square) { r.mitred = true; r.surf = function (u) { return (ce.base || 0) + (ce.ext - (ce.base || 0)) * miterTaperAt(u); }; }
+            return r;
+          }
           // lane NQ: an Insert Bends rounded bend whose end is not square (a mitred / Closed Corner / Rip corner read from
           // a file): the end as the solid has it on the tracked surface, straight from its base-side to its wall-side point
           var ie = fi.ibEnds && fi.ibEnds[kk];
@@ -3926,7 +4013,9 @@
             // below 90° the line comes back to the edge line short of the base's corner (the walls lean out): the strip's
             // end then runs from the base's corner to the wall's line, as the folded bend's taper (not measured in SolidWorks)
             // (lane flatopts: Corner treatment cleared leaves that raw: the line runs on to the edge line)
-            r.ext = ml.ext; r.slope = ml.slope; r.t0 = Math.max(ml.ext - ml.slope * BA, ml.tB != null && fopt.cornerTreatment ? ml.tB : -Infinity); r.mitred = true; return r;
+            r.ext = ml.ext; r.slope = ml.slope; r.t0 = Math.max(ml.ext - ml.slope * BA, ml.tB != null && fopt.cornerTreatment ? ml.tB : -Infinity); r.mitred = true;
+            r.surf = function (u) { return ml.tB + (ml.ext - ml.tB) * (ml.cos ? (1 - Math.cos(fi.angle * u)) / (1 - Math.cos(fi.angle)) : u); };   // (rfRM: flangeLayout's tapers)
+            return r;
           }
           var mp = fi.miterPlanes && fi.miterPlanes[kk];
           if (!mp || dl <= 1e-9) return r;
@@ -3937,6 +4026,7 @@
           r.ext = r.t0 + kappa * Rt * sA;
           r.slope = kappa * cA;
           r.mitred = true;
+          r.surf = function (u, Rs) { return r.t0 + kappa * Rs * Math.sin(fi.angle * u) + dot(fi.u, mp.n) / dn * (fi.R - Rs * Math.cos(fi.angle * u)); };   // (rfRM: the plane itself, cut through the bend's round)
           // lane flatopts: Simplify bends cleared: the end is the developed curve t0 + κ·Rt·sin(A·s / BA), not the chord
           if (!fopt.simplifyBends && Math.abs(kappa * Rt) > 1e-12) r.curve = { k: kappa * Rt, A: fi.angle };
           return r;
@@ -4014,13 +4104,14 @@
         // (BW) a hole cut AFTER the bend (a Normal Cut from a sheet face, a cut through a wall and its bend) left the
         // strip above a full rectangle: the flat kept metal the part does not have. What the bend's own surface lacks
         // is cut from the blank too (bendSurfaceNotches).
-        if (fi.kind === 'edge' && !eA.mitred && !eB.mitred && fi.L > 1e-9) {
-          var bsn = bendSurfaceNotches(fi, Rt, BA, eps);
+        // (rfRM) a Sketched Bend's and a sketched Jog's bends too (their records have no kind), and a bend with a mitred end
+        if ((fi.kind === 'edge' || fi.sketched) && fi.L > 1e-9) {
+          var bsn = bendSurfaceNotches(fi, Rt, BA, eps, [eA, eB]);
           bsn.forEach(function (nt) {
             var m = nt.map(function (p) { return corner(eA, p[0], -p[1]); });
             notches.push(signedArea(m) < 0 ? m.reverse() : m);
           });
-          if (bsn.cuts) bendCuts.push({ k: k, fi: fi, cuts: bsn.cuts });   // (review 6: flatBendCheck)
+          if (bsn.cuts || bsn.atMitre) bendCuts.push({ k: k, fi: fi, cuts: bsn.cuts || [], atMitre: bsn.atMitre && bsn.atMitre.map(function (e) { return corner(eA, BA / 2, -addT[e]); }), BA: BA });   // (review 6: flatBendCheck)
         }
         // bend line: mid-strip, reaching the mitre line at a mitred end
         function midT(r) { return r.curve ? r.t0 + r.curve.k * Math.sin(r.curve.A / 2) : (r.t0 + r.ext) / 2; }   // (lane flatopts)
@@ -4160,6 +4251,14 @@
     var hyg = 1e-9 * Math.hypot(hi0[0] - lo0[0], hi0[1] - lo0[1]);
     loops = loops.map(function (l) { return cleanFlatLoop(l, hyg); }).filter(Boolean);
     if (footMaps.length) loops = loops.map(function (l) { return flatFootLoop(l, footMaps); });   // lane NM
+    // (rfRM) a cut through a mitred corner can leave a piece of the strips' run past the bends on its own: loose metal, no
+    // part of the blank (they run past by less than the bend's allowance). Only at that corner: a real second piece
+    // elsewhere stays, however small
+    bendCuts.forEach(function (bc) {
+      (bc.atMitre || []).forEach(function (P) {
+        loops = loops.filter(function (l, i) { return !i || signedArea(l) < 0 || signedArea(l) > bc.BA * bc.BA || l.some(function (p) { return Math.hypot(p[0] - P[0], p[1] - P[1]) > 2 * bc.BA; }); });
+      });
+    });
     // r16/flatcircle: a round hole is a circle in the flat, whichever kernel's points it was joined from
     // rfRH: the real corners among the loops' vertices (a laid vertex and the merged loop's lie within the merge's
     // weld); a loop that has one is a polygon, never redrawn as a circle
@@ -4259,6 +4358,7 @@
       // against the through hole's, spread by the unroll, on the inside): an edge of one box lies more than rel of the
       // box's size, and more than len · T, from the other's.
       bendCuts.forEach(function (bc) {
+        if (bc.atMitre) warn('Flat pattern: a cut goes through the mitred end of ' + (nameOf(bc.k) === 'A bend' ? 'a bend' : 'the bend of ' + nameOf(bc.k)) + '. The blank\'s corner there runs on past the folded bend, so the cut\'s outline at that corner is approximate; check it before cutting.');
         var worst = null, n = 0, T2 = bc.fi.T * bc.fi.T, floor = CUT_ACROSS.abs * T2;
         bc.cuts.forEach(function (c) {
           var hi = Math.max(c.inside, c.outside, c.flat), lo = Math.min(c.inside, c.outside, c.flat), apart = 0, bi = c.box.inside, bo = c.box.outside;
@@ -4278,7 +4378,7 @@
         function side(x, where) { return x > floor ? ar(x) + ' on the ' + where : 'none on the ' + where; }
         var shows = !(c.flat > floor) ? 'no opening there' : Math.abs(c.flat - c.inside) <= 1e-6 * c.flat ? 'the ' + ar(c.inside) + ' opening' : Math.abs(c.flat - c.outside) <= 1e-6 * c.flat ? 'the ' + ar(c.outside) + ' opening' : 'an opening of ' + ar(c.flat) + ' there';
         warn('Flat pattern: ' + (n > 1 ? n + ' cuts cross' : 'a cut crosses') + ' ' + (nm === 'A bend' ? 'a bend' : 'the bend of ' + nm) + ' at an angle to the sheet or only part of the way through it' + (n > 1 ? '; the one furthest off has an opening of ' : ': its opening is ') +
-          side(c.outside, 'outside of the bend') + ' and ' + side(c.inside, 'inside') + (worst.apart ? ', their edges up to ' + fmtN(+worst.apart.toPrecision(3)) + un + ' apart' : '') + '. The flat pattern shows ' + shows + '; check the flat before cutting, or make the cut a Normal Cut.');
+          side(c.outside, 'outside of the bend') + ' and ' + side(c.inside, 'inside') + (worst.apart ? ', their edges up to ' + fmtN(+worst.apart.toPrecision(3)) + un + ' apart' : '') + '. On the bend, the flat pattern shows ' + shows + '; check the flat before cutting, or make the cut a Normal Cut.');
       });
       // (review 4) a bend that ends a hair off the sheet's face (hairOff) may have left the solid open: said here, with
       // the bend. Parts drawn in Anvil only (an imported solid's cracks are its file's), and only such a part is asked.
@@ -5218,6 +5318,13 @@
       ['a', 'b', 'mid', 'origin'].forEach(function (k) { out[k] = mPt(M, fi[k]); });
       out.o = mDir(M, fi.o); out.u = mDir(M, fi.u);
       out.miterPlanes = (fi.miterPlanes || []).map(function (mp) { if (!mp) return null; var nn = mDir(M, mp.n); return { n: nn, w: mp.w + dot(nn, M.t) }; });
+      // (rfRM) the traces of a Normal Cut made across the bend before it was moved
+      if (fi.feet) out.feet = fi.feet.map(function (ft) {
+        var nf = Object.assign({}, ft);
+        if (ft.cyl) nf.cyl = Object.assign({}, ft.cyl, { o: mPt(M, ft.cyl.o), d: mDir(M, ft.cyl.d) });
+        if (ft.plane) { var np = mDir(M, ft.plane.n); nf.plane = Object.assign({}, ft.plane, { n: np, w: ft.plane.w + dot(np, M.t) }); }
+        return nf;
+      });
       return out;
     });
     anchors = anchors.map(function (p) { var M = mover(p); return M ? mPt(M, p) : p; });
@@ -6375,13 +6482,29 @@
   // footprint's faces [{ mesh, i }]; on(): a face lying on a bend that is rebuilt (no prism, no wedge for it). A band
   // that comes within R + 2T of its bend's end also takes the ends of the bends that meet it there (their metal
   // stands in its sector), as crCornerApply does.
+  // lane bendcut (rfRM): currentBends(model, flanges) -> [{ rec, feature, index }]: the bend records of the part so far,
+  // each where the bend is now: a Sketched Bend (or a sketched Jog) after a flange carries the flange's bend along with
+  // the side it moves, and brings its own bends
+  function currentBends(model, flanges) {
+    var recs = [], ids = [];
+    (model.features || []).forEach(function (g) {
+      var rs = flanges[g.id];
+      if (!rs) return;
+      if (rs.some(function (r) { return r && r.move; })) {
+        var sb = sketchedBendRecords(recs, [], rs);
+        recs = sb.flanges;
+        sb.added.forEach(function (j) { ids.push({ feature: g.id, index: j }); });
+      } else rs.forEach(function (r, j) { if (r && r.o && r.mid) { recs.push(r); ids.push({ feature: g.id, index: j }); } });
+    });
+    return recs.map(function (r, k) { return { rec: r, feature: ids[k].feature, index: ids[k].index }; });
+  }
   function normalCutBends(chosen, body, model, flanges, id, tools, dir) {
     var sheet = sheetParams(model), T = +sheet.thickness, recs = [];
-    (model.features || []).forEach(function (g) {
-      (flanges[g.id] || []).forEach(function (r, ri) {
-        if (!r || r.kind !== 'edge' || !r.a || !r.b || !r.o || !r.u || !r.origin || !(r.angle > 1e-6 && r.angle < Math.PI - 1e-6) || !(+r.R > 0)) return;
+    currentBends(model, flanges).forEach(function (it) {
+      [it.rec].forEach(function (r) {
+        if (!r || (r.kind !== 'edge' && !r.sketched) || !r.a || !r.b || !r.o || !r.u || !r.origin || !(r.angle > 1e-6 && r.angle < Math.PI - 1e-6) || !(+r.R > 0)) return;
         var n = norm(cross(r.o, r.u)), ta = dot(sub(r.a, r.origin), n), tb = dot(sub(r.b, r.origin), n);
-        recs.push({ feature: g.id, index: ri, r: r, sec: { A: +r.angle, R: +r.R, T: T }, BA: cornerRecordBA(sheet, r), plane: { origin: r.origin.slice(), x: r.o.slice(), y: r.u.slice(), n: n },
+        recs.push({ feature: it.feature, index: it.index, r: r, sec: { A: +r.angle, R: +r.R, T: T }, BA: cornerRecordBA(sheet, r), plane: { origin: r.origin.slice(), x: r.o.slice(), y: r.u.slice(), n: n },
           lo: Math.min(ta, tb), hi: Math.max(ta, tb), foot: [], zs: {}, t0: Infinity, t1: -Infinity, ends: [ta <= tb ? r.a : r.b, ta <= tb ? r.b : r.a] });
       });
     });

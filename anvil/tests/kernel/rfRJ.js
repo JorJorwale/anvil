@@ -927,7 +927,7 @@
         // the counterbore's opening on the outside of the bend (.0583 in2 of the bend's surface), the through hole's on the inside
         near(x.said.outside / 645.16, 0.0583, 0.001, u + ': the opening on the outside the warning names, in2');
         near(x.said.inside / 645.16, 0.018, 0.0004, u + ': the opening on the inside the warning names, in2');
-        assert(/The flat pattern shows the [\d.]+ (mm|in)² opening; check the flat before cutting, or make the cut a Normal Cut\.$/.test(x.said.cut[0]), u + ': ' + x.said.cut[0]);
+        assert(/On the bend, the flat pattern shows the [\d.]+ (mm|in)² opening; check the flat before cutting, or make the cut a Normal Cut\.$/.test(x.said.cut[0]), u + ': ' + x.said.cut[0]);
         out.push(u + ' ' + (x.holes[0][0] / (k * k)).toFixed(5) + ' in2');
       });
       rfRJsameSaid(flats.mm, flats.in, 'the counterbore');
@@ -935,7 +935,7 @@
       // inside (63.9 and 60.8 mm2: T 4, R 6, a 6.4 hole with an 11.2 counterbore) is told by where the openings lie
       var co = rfRJholes('p.units("mm");p.sheet(4,6,0.44);p.sketch("Top").rect(0,-96,96,96).end().baseFlange();p.flange(48,[[48,4,0]],{"angle":90,"position":"bendOutside"});p.sketch("Top",3.0325030024).circle(48,3.5,5.6).end().cut(12.6325030024,{reverse:true});p.sketch("Top",4).circle(48,3.5,3.2).end().cut(null,{through:true,both:true});');
       assert(co.said.cut.length === 1 && !co.said.rest.length, 'areas alike: ' + (co.flat.warnings.join(' | ') || 'no warning'));
-      assert(Math.abs(co.said.outside - co.said.inside) < 0.2 * co.said.outside && /on the inside, their edges up to [\d.]+ mm apart\. The flat pattern shows/.test(co.said.cut[0]), 'areas alike: ' + co.said.cut[0]);
+      assert(Math.abs(co.said.outside - co.said.inside) < 0.2 * co.said.outside && /on the inside, their edges up to [\d.]+ mm apart\. On the bend, the flat pattern shows/.test(co.said.cut[0]), 'areas alike: ' + co.said.cut[0]);
       return out.join(', ') + '; ' + rfRJcut(flats.in).cut[0];
     });
     test('rfRJ: review 6: the flat says when the hole it draws for a cut across a bend cannot be trusted (nothing was said): a round hole across a 60 degree bend in millimetres drawn as the part typed in inches draws it, 76 % over the metal the cut took (T 6, R 12); a big hole across a 120 degree bend drawn with a third of its area (T 6, R 9); a bite into the outside of a bend that the flat does not draw at all (T 6, R 6, 120 degrees); three holes on one bend are one warning, two bends with a hole each are one warning each, naming its flange', function () {
@@ -951,7 +951,7 @@
           assert(w.cut.length === 1 && !w.rest.length, u + ': ' + (x.flat.warnings.join(' | ') || 'no warning'));
           near(w.outside, c[2], 0.012 * c[2], u + ': the opening on the outside the warning names, mm2');
           near(w.inside, c[3], 0.012 * c[3] + 1e-9, u + ': the opening on the inside the warning names, mm2');
-          if (!c[1]) assert(/none on the inside\. The flat pattern shows no opening there;/.test(w.cut[0]), u + ': ' + w.cut[0]);
+          if (!c[1]) assert(/none on the inside\. On the bend, the flat pattern shows no opening there;/.test(w.cut[0]), u + ': ' + w.cut[0]);
         });
         rfRJsameSaid(mm.flat, inch.flat, label);
         said.push(label + ': ' + rfRJcut(mm.flat).cut[0].replace(/^.*through it: /, '').replace(/; check.*$/, ''));
