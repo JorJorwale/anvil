@@ -534,4 +534,60 @@
         assert(!d.dangling && rfRLNear(d.value, 6), 'Smart Dimension to the moved hole, view turned ' + deg + ': ' + d.value + (d.dangling ? ' dangling' : ''));
       });
     });
+    function rfRLHoleDoc(r) {
+      var doc = DW.newDrawing(r.model, { scale: [1, 1], autoDims: false }); doc.autoDims = false;
+      var f = DW.addView(doc, 'Front', { x: 8, y: 5 });
+      DW.compute(doc, r.mesh, r.model);
+      DW.addOrdinate(doc, f.id, { dir: 'h', base: { a: [0, 0], b: [0, 4] }, refs: [{ c: [1, 2], r: 0.06 }] });
+      var a = rfRLOrdOf(doc, r);
+      assert(!a.dangling && a.v === '[1]', 'initial ordinate ' + a.v);
+      return JSON.parse(JSON.stringify(doc));
+    }
+    test('a deleted hole cannot jump to another hole resized in place, near or far, after save and reopen', function () {
+      [1.5, 6].forEach(function (x) {
+        var a = rfRLPlate([], [[x, 2, 0.08], [1, 2, 0.06]]), b = rfRLPlate([], [[x, 2, 0.06]]);
+        var doc = rfRLHoleDoc(a), n = rfRLOrdOf(doc, b);
+        assert(n.dangling && n.v === '[1]', 'deleted at 1, resized at ' + x + ': ' + n.v);
+        assert(rfRLOrdOf(doc, b).dangling, 'still missing on the next update');
+        assert(!rfRLOrdOf(doc, a).dangling, 'undo brings it back');
+      });
+    });
+    test('the first hole of a 26-hole row moves past the nearest neighbour distance; two equally near destinations dangle', function () {
+      function plate(first) {
+        var c = 'p.units("in"); p.sketch("Front").rect(0, 0, 8, 4).extrude(0.25); p.sketch("Front", 0.25)';
+        for (var i = 0; i < 26; i++) c += '.circle(' + (i ? 1 + i * 0.2 : first) + ',2,0.06)';
+        var r = build(c + '.cut("through", {reverse:true});'); noErrors(r); return r;
+      }
+      var doc = rfRLHoleDoc(plate(1)), n = rfRLOrdOf(doc, plate(0.5));
+      assert(!n.dangling && n.v === '[0.5]', 'moved to 0.5, neighbour at 1.2: ' + n.v);
+      var two = rfRLHoleDoc(rfRLPlate([], [[1, 2, 0.06], [2, 2, 0.06]]));
+      var m = rfRLOrdOf(two, rfRLPlate([], [[0.7, 2, 0.06], [2, 2, 0.06], [1.3, 2, 0.06]]));
+      assert(m.dangling && m.v === '[1]', '0.7 and 1.3 are equally near: ' + m.v);
+    });
+    test('a row changes pitch beside a different size hole; a newly added nearer hole cannot steal a moved one', function () {
+      var doc = rfRLHoleDoc(rfRLPlate([], [[1, 2, 0.06], [2, 2, 0.06], [3, 2, 0.06], [4, 3, 0.2]]));
+      var n = rfRLOrdOf(doc, rfRLPlate([], [[0.9, 2, 0.06], [2, 2, 0.06], [3.1, 2, 0.06], [4, 3, 0.2]]));
+      assert(!n.dangling && n.v === '[0.9]', 'mixed sizes, new pitch: ' + n.v);
+      var two = rfRLHoleDoc(rfRLPlate([], [[1, 2, 0.06], [2, 2, 0.06]]));
+      var m = rfRLOrdOf(two, rfRLPlate([], [[2.5, 2, 0.06], [2, 2, 0.06], [1.4, 2, 0.06]]));
+      assert(m.dangling && m.v === '[1]', 'two new neighbours after adding a hole: ' + m.v);
+    });
+    test('moved patterns can land on old centres, but a deletion plus a resize is not a row shift', function () {
+      function check(old, after, want) {
+        function view(rows) {
+          return { bounds: { umin: 0, vmin: 0, umax: 8, vmax: 4 }, circlesAll: rows.map(function (h) { return { c: h.slice(0, 2), r: h[2] || 0.06 }; }) };
+        }
+        var d = { kind: 'dia', c: old[0].slice(0, 2), r: 0.06 };
+        assert(DW.reattachDim(d, view(old)), 'initial centre');
+        d = JSON.parse(JSON.stringify(d));
+        var ok = DW.reattachDim(d, view(after));
+        assert(want ? ok && !d.dangling && rfRLNear(d.c[0], want[0]) && rfRLNear(d.c[1], want[1]) : !ok && d.dangling, JSON.stringify([old, after, want, d.c, d.dangling]));
+      }
+      check([[1, 1], [1, 3], [2, 1, 0.1]], [[2, 1], [2, 3], [3, 1, 0.1]], [2, 1]);
+      check([[1, 1], [2, 1, 0.1]], [[2, 1], [3, 1, 0.1]], [2, 1]);
+      check([[1, 1], [2, 1], [3, 1]], [[2, 1], [3, 1], [4, 1], [7, 3]], [2, 1]);
+      check([[1, 1], [2, 1]], [[1.1, 1], [2, 1], [2, 2]], [1.1, 1]);
+      check([[1, 1], [2, 1], [3, 1, 0.1]], [[2, 1], [3, 1]], null);
+      check([[2, 1], [1, 1], [3, 1]], [[2, 1], [3, 1], [4, 1]], [3, 1]);
+    });
   })();

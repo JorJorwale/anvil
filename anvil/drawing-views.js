@@ -682,6 +682,110 @@
     return fresh[0];
   }
   _.arcsApart = arcsApart; _.rowMoved = rowMoved; _.movedFar = movedFar;
+  // Circle references in one view share an immutable copy of the last projection.
+  // Keep centres in peers (rotated with the view) and radii in the same order.
+  // Neither the lookup nor the translation cache is part of the saved drawing.
+  var circleFrames = new WeakMap(), centreGrids = new WeakMap();
+  function circleFrame(list) {
+    var frame = circleFrames.get(list);
+    if (!frame) {
+      frame = { points: list.map(function (c) { return c.c.slice(); }), radii: list.map(function (c) { return c.r; }), shifts: new WeakMap() };
+      circleFrames.set(list, frame);
+    }
+    return frame;
+  }
+  function centreGrid(points, tol) {
+    var grid = centreGrids.get(points);
+    if (grid && grid.tol === tol) return grid;
+    var cells = new Map();
+    points.forEach(function (p, i) {
+      var key = Math.floor(p[0] / tol) + ',' + Math.floor(p[1] / tol);
+      if (!cells.has(key)) cells.set(key, []);
+      cells.get(key).push(i);
+    });
+    grid = { tol: tol, find: function (p, radii, r) {
+      var x = Math.floor(p[0] / tol), y = Math.floor(p[1] / tol);
+      for (var i = -1; i <= 1; i++) for (var j = -1; j <= 1; j++) {
+        var bucket = cells.get((x + i) + ',' + (y + j));
+        if (bucket) for (var k = 0; k < bucket.length; k++) {
+          var n = bucket[k], q = points[n];
+          if (Math.abs(radii[n] - r) <= tol && Math.hypot(q[0] - p[0], q[1] - p[1]) <= tol) return n;
+        }
+      }
+      return -1;
+    } };
+    centreGrids.set(points, grid);
+    return grid;
+  }
+  function fewerOfSize(d, frame, r, tol) {
+    function same(v) { return Math.abs(v - r) <= tol; }
+    return frame.radii.filter(same).length < d.peerRadii.filter(same).length;
+  }
+  // A row shifted by its pitch puts a hole at a neighbour's old centre.
+  // Verify every hole of that size, including those whose old centre is still occupied.
+  function circleShift(d, frame, tol) {
+    if (d.nr < 2 || !d.peerRadii || !d.peers || d.peers === frame.points) return null;
+    var shifts = frame.shifts.get(d.peers);
+    if (!shifts) { shifts = new Map(); frame.shifts.set(d.peers, shifts); }
+    if (shifts.has(d.r)) return shifts.get(d.r);
+    var dx = 0, dy = 0, count = 0, shift = null;
+    frame.points.forEach(function (p, i) { if (Math.abs(frame.radii[i] - d.r) <= tol) { dx += p[0]; dy += p[1]; count++; } });
+    if (count === d.nr) {
+      d.peers.forEach(function (p, i) { if (Math.abs(d.peerRadii[i] - d.r) <= tol) { dx -= p[0]; dy -= p[1]; } });
+      dx /= count; dy /= count;
+      if (Math.hypot(dx, dy) > tol) {
+        var now = centreGrid(frame.points, tol), fewer = new Map();
+        if (d.peers.every(function (p, i) {
+          var r = d.peerRadii[i];
+          if (Math.abs(r - d.r) <= tol) return now.find([p[0] + dx, p[1] + dy], frame.radii, d.r) >= 0;
+          // A deletion + resize at the end can imitate an entire row moving one pitch.
+          if (now.find(p, frame.radii, d.r) < 0) return true;
+          if (!fewer.has(r)) fewer.set(r, fewerOfSize(d, frame, r, tol));
+          return !fewer.get(r);
+        })) shift = [dx, dy];
+      }
+    }
+    shifts.set(d.r, shift);
+    return shift;
+  }
+  function movedCircle(d, list, frame, tol, reach) {
+    if (!d.peers || !d.peerRadii) return null; // old drawing: incomplete history until the first exact match
+    var old = centreGrid(d.peers, tol), best = null, distance = Infinity, tied = false, unique = true, nearby = 0;
+    var like = list.filter(function (c) { return Math.abs(c.r - d.r) <= tol; });
+    var row = [];
+    like.forEach(function (c) {
+      var dc = Math.hypot(c.c[0] - d.c[0], c.c[1] - d.c[1]);
+      if (old.find(c.c, d.peerRadii, d.r) >= 0) {
+        if (dc <= reach && like.length > d.nr) row.push({ c: c, dc: dc });
+        return;
+      }
+      if (dc <= reach) nearby++;
+      if (best && !near(best.c, c, tol)) unique = false;
+      if (dc < distance - tol) { best = c; distance = dc; tied = false; }
+      else if (dc <= distance + tol && !near(best.c, c, tol)) tied = true;
+    });
+    // A translated row plus another added hole has no common centroid.
+    if (row.length) {
+      var now = centreGrid(frame.points, tol);
+      row.sort(function (a, b) { return a.dc - b.dc; });
+      for (var i = 0; i < row.length && row[i].dc < distance; i++) {
+        var c = row[i].c, dx = c.c[0] - d.c[0], dy = c.c[1] - d.c[1];
+        if (d.peers.every(function (p, j) { return Math.abs(d.peerRadii[j] - d.r) > tol || now.find([p[0] + dx, p[1] + dy], frame.radii, d.r) >= 0; })) return c;
+      }
+    }
+    if (!best || (!unique && (tied || distance > reach))) return null;
+    // When another hole was added nearby, only a small edit overlapping
+    // the original footprint distinguishes the moved hole from the addition.
+    if (like.length > d.nr && nearby > 1 && distance > 2 * d.r + tol) return null;
+    // A hole of another size used to stand here. If its count fell, it
+    // may just have been resized. Do not fall through to a second choice.
+    for (var j = 0; j < d.peers.length; j++) {
+      var r = d.peerRadii[j];
+      if (Math.abs(r - d.r) <= tol || !near(d.peers[j], best, tol)) continue;
+      if (fewerOfSize(d, frame, r, tol)) return null;
+    }
+    return best;
+  }
   function reattachDim(d, pr) {
     var b = pr.bounds, size = Math.max(1e-9, Math.hypot(b.umax - b.umin, b.vmax - b.vmin)), tol = size * 1e-6, reach = size * 0.25;
     var best = null, bs = Infinity;
@@ -709,30 +813,37 @@
     // dangle, not jump to the next hole of a pattern (it did)
     function sameSize(list, r) { var n = 0; list.forEach(function (c) { if (Math.abs(c.r - r) <= tol) n++; }); return n; }
     if (d.kind === 'dia' || d.kind === 'rad') {
-      // `d.peers` (up to 24): where the other holes of its size were, so a moved hole is found at a new place before
-      // the place of a neighbour that stayed
       var list = (d.kind === 'dia' ? pr.circlesAll : pr.arcsAll) || [], nNow = d.nr != null ? sameSize(list, d.r) : 0;
+      var frame = d.kind === 'dia' ? circleFrame(list) : null;
+      if (frame && d.nr != null && nNow === d.nr) {
+        var shift = circleShift(d, frame, tol);
+        if (shift) best = list[centreGrid(frame.points, tol).find([d.c[0] + shift[0], d.c[1] + shift[1]], frame.radii, d.r)];
+      }
       var peer = function (c) { return (d.peers || []).some(function (q) { return Math.hypot(q[0] - c.c[0], q[1] - c.c[1]) <= tol; }); };
       // (rfRL) an arc of the same size at other angles (a slot's other end) is another arc, also one that came to stand
       // exactly here; only when no arc of the size has its angles is the one standing here kept (a crop cut it elsewhere)
       var ang = d.kind === 'rad' && typeof d.a0 === 'number' && typeof d.a1 === 'number' && d.a1 > d.a0 ? [d.a0, d.a1] : null;
       var apart = function (c) { return !!ang && arcsApart(ang, [c.a0, c.a1]); };
       var own = !!ang && list.some(function (c) { return Math.abs(c.r - d.r) <= tol && !apart(c); });
-      list.forEach(function (c) {
+      if (!best) list.forEach(function (c) {
         var dc = Math.hypot(c.c[0] - d.c[0], c.c[1] - d.c[1]), dr = Math.abs(c.r - d.r), pe = false;
+        if (dc > tol && d.kind === 'dia' && d.nr != null) return; // consider all candidates together below
         if (dc > tol && (dr > tol || dc > reach || (d.nr != null && nNow < d.nr))) return;
         if (apart(c) && (dc > tol || dr > tol || own)) return;
         if (dc > tol && (pe = peer(c)) && !rowMoved(d, c, list, tol)) return;
         var s = dc <= tol ? (dr <= tol ? 0 : 1 + Math.min(dr / size, 0.9)) : 2 + dc / reach + (pe ? 1 : 0);
         if (s < bs) { bs = s; best = c; }
       });
-      if (!best && d.nr != null && d.nr <= 25 && nNow >= d.nr) best = movedFar(d, list, function (c) { return Math.abs(c.r - d.r) <= tol && !apart(c); }, tol);
+      if (!best && d.nr != null && nNow >= d.nr && d.kind === 'dia') best = movedCircle(d, list, frame, tol, reach);
+      if (!best && d.nr != null && d.nr <= 25 && nNow >= d.nr && d.kind === 'rad') best = movedFar(d, list, function (c) { return Math.abs(c.r - d.r) <= tol && !apart(c); }, tol);
       if (!best) { d.dangling = true; return false; }
       d.c = best.c.slice(); d.r = best.r; d.value = (d.kind === 'dia' ? 2 : 1) * best.r; delete d.dangling;
       if (d.kind === 'rad') { d.a0 = best.a0; d.a1 = best.a1; }
       d.nr = sameSize(list, best.r);
       var peers = [];
-      if (d.nr <= 25) list.forEach(function (c) { if (Math.abs(c.r - best.r) <= tol && Math.hypot(c.c[0] - best.c[0], c.c[1] - best.c[1]) > tol && !peers.some(function (q) { return Math.hypot(q[0] - c.c[0], q[1] - c.c[1]) <= tol; })) peers.push(c.c.slice()); });
+      if (frame) {
+        peers = frame.points; d.peerRadii = frame.radii;
+      } else if (d.nr <= 25) list.forEach(function (c) { if (Math.abs(c.r - best.r) <= tol && Math.hypot(c.c[0] - best.c[0], c.c[1] - best.c[1]) > tol && !peers.some(function (q) { return Math.hypot(q[0] - c.c[0], q[1] - c.c[1]) <= tol; })) peers.push(c.c.slice()); });
       if (peers.length) d.peers = peers; else delete d.peers;
       return true;
     }

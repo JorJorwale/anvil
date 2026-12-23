@@ -1040,8 +1040,8 @@
     }
     // (rfRL) with nr / peers (how many of its size there were, and where), kept on the reference: a hole or an arc that
     // moved is not taken for its neighbour that stayed
-    function kept(o) { if (r.nr != null) o.nr = r.nr; if (r.peers) o.peers = r.peers; return o; }
-    function keep(o) { if (o.nr != null) r.nr = o.nr; if (o.peers) r.peers = o.peers; else delete r.peers; }
+    function kept(o) { if (r.peerRadii != null) o.peerRadii = r.peerRadii; if (r.nr != null) o.nr = r.nr; if (r.peers) o.peers = r.peers; return o; }
+    function keep(o) { if (o.peerRadii != null) r.peerRadii = o.peerRadii; if (o.nr != null) r.nr = o.nr; if (o.peers) r.peers = o.peers; else delete r.peers; }
     if (r.kind === 'arc') { var ra = kept({ kind: 'rad', c: r.c, r: r.r, a0: r.a0, a1: r.a1, ell: r.ell }), ok = reattachDim(ra, pr); if (ok) { keep(ra); r.c = ra.c; r.r = ra.r; if (!r.ell && ra.a0 != null) { r.a0 = ra.a0; r.a1 = ra.a1; } if (r.ell) r.ell = ra.ell; } return ok; }
     if (r.kind === 'dia') { var rc = kept({ kind: 'dia', c: r.c, r: r.r, ell: r.ell }), ok2 = reattachDim(rc, pr); if (ok2) { keep(rc); r.c = rc.c; r.r = rc.r; if (r.ell) r.ell = rc.ell; } return ok2; }
     var re = { kind: r.kind, a: r.a, b: r.b, value: r.value, bound: r.bound }, ok3 = reattachDim(re, pr);   // (rfQG: bound kept, so an outline edge keeps its role)
