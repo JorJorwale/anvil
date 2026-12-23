@@ -1,20 +1,20 @@
 {
  "note": "the last green verify: seconds per suite (scheduling order) and test counts: node anvil/headless/verify.js",
  "seconds": {
-  "examples": 4,
-  "ex-occt": 36,
+  "examples": 5,
+  "ex-occt": 47,
   "smoke": 740,
-  "occt": 715,
-  "kernel": 427,
-  "wall": 716,
-  "flats": 64
+  "occt": 887,
+  "kernel": 579,
+  "wall": 887,
+  "flats": 82
  },
  "counts": {
   "examples": 29,
   "ex-occt": 29,
   "smoke": 1764,
-  "occt": 405,
-  "kernel": 3510,
+  "occt": 422,
+  "kernel": 3590,
   "flats": 3
  }
 }
