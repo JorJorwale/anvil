@@ -109,7 +109,12 @@
         q.fmt = id;
         if (sh[0] || sh[1]) ['a', 'b', 'p'].forEach(function (key) { if (q[key]) q[key] = [q[key][0] + sh[0], q[key][1] + sh[1]]; });
         if (q.k === 'line') fmtList.push({ id: id, kind: 'line', a: q.a, b: q.b });
-        else if (q.k === 'text') fmtList.push({ id: id, kind: 'text', text: q.text, box: { x0: q.p[0], x1: q.p[0] + Math.max(q.h, textWidth(q.text, q.h)), y0: q.p[1], y1: q.p[1] + q.h } });
+        else if (q.k === 'text') {
+          // (rfRL) the text's own box, at least a text height wide (grown away from its anchor): a centred or right-aligned
+          // text (the zone letters and numbers) was picked right of where it stands
+          var fr = textRect(q), lack = Math.max(0, q.h - (fr.x1 - fr.x0)), pl = q.anchor === 'end' ? lack : q.anchor === 'middle' ? lack / 2 : 0;
+          fmtList.push({ id: id, kind: 'text', text: q.text, box: { x0: fr.x0 - pl, x1: fr.x1 + lack - pl, y0: fr.y0, y1: fr.y1 } });
+        }
       }
     }
     var b0 = BORDER * k * 0.5, b1 = BORDER * k;
@@ -215,6 +220,7 @@
       return hatchPattern(bm && bm.name);
     };
     doc.views.forEach(function (v) {
+      if (v.id === doc.views[0].id && doc.views.some(function (q) { return q.alignTo; })) _.resolveViewAlign(doc, function (q) { return contentOf(q).center; });   // (rfRL) Align Horizontal / Vertical by Origin / Center: before any view is placed
       if (v.hidden) return;   // (rfQV) right-click ▸ Hide: off the sheet and the exports; its views stay (worked out from it)
       var ct = contentOf(v), pr = ct.proj;
       projections[v.id] = pr;
@@ -844,7 +850,7 @@
         if (x.k === 'fill') d.arrows.push(x.pts[0]);
         if (x.k === 'text') { var tr0 = textRect(x); d.tbox = d.tbox ? { x0: Math.min(d.tbox.x0, tr0.x0), y0: Math.min(d.tbox.y0, tr0.y0), x1: Math.max(d.tbox.x1, tr0.x1), y1: Math.max(d.tbox.y1, tr0.y1) } : tr0; }
         if (x.a) { grow(x.a); grow(x.b); }
-        if (x.k === 'text') { var w = textWidth(x.text, x.h), vert = Math.abs(x.rot) > 45; grow(x.p); grow(vert ? [x.p[0] - x.h, x.p[1] + w / 2] : [x.p[0] + w, x.p[1] + x.h]); if (vert) grow([x.p[0], x.p[1] - w / 2]); else if (x.anchor === 'middle') grow([x.p[0] - w / 2, x.p[1]]); }
+        if (x.k === 'text') { grow([tr0.x0, tr0.y0]); grow([tr0.x1, tr0.y1]); }   // (rfRL) the text's own box, whatever its anchor and turn (it reached a text length past an 'end' or 'middle' text)
       });
       d.box = bx;
       shown.push(d);
@@ -871,7 +877,7 @@
           if (x.a) { grow(x.a); grow(x.b); }
           if (x.k === 'circle' || x.k === 'arc') { grow([x.c[0] - x.r, x.c[1] - x.r]); grow([x.c[0] + x.r, x.c[1] + x.r]); }   // (rfCU: a cosmetic thread's arc alone)
           if (x.k === 'fill') x.pts.forEach(grow);
-          if (x.k === 'text') { var tw = textWidth(x.text, x.h); grow(x.p); grow([x.p[0] + (x.anchor === 'end' ? -tw : tw), x.p[1] + x.h]); }
+          if (x.k === 'text') { var trA = textRect(x); grow([trA.x0, trA.y0]); grow([trA.x1, trA.y1]); }   // (rfRL: a 'middle' text reached half its length too far right)
         });
         annotations.push({ id: an.id, view: w.view.id, index: i, type: an.type, style: an.style || null, auto: !!an.auto, text: r.text, dangling: r.dangling, box: bx, info: r.info, hidden: !!an.hidden });
       });
@@ -1367,14 +1373,12 @@
     [0.5, 8, 1], [0.5, 14, 1], [0.25, 10, 1], [0.75, 10, 1], [0.5, 22, 1]];
   var ALT_DIA = [[0, 5, 1], [0, 10, 1], [30, 5, 1], [-30, 5, 1], [60, 6, 1], [-60, 6, 1], [90, 6, 1], [-90, 6, 1], [180, 6, 1], [135, 6, 1], [-135, 6, 1],
     [0, 0], [0, 8], [20, 0], [-20, 0], [20, 8], [-20, 8], [40, 0], [-40, 0], [0, 16], [40, 10], [-40, 10]];
-  // the paper rectangle a text primitive covers
-  function textRect(x) {
-    var w = textWidth(x.text, x.h), vert = Math.abs(x.rot || 0) > 45, r = { x0: x.p[0], y0: x.p[1], x1: x.p[0], y1: x.p[1] };
-    function g(q) { r.x0 = Math.min(r.x0, q[0]); r.x1 = Math.max(r.x1, q[0]); r.y0 = Math.min(r.y0, q[1]); r.y1 = Math.max(r.y1, q[1]); }
-    if (vert) { g([x.p[0] - x.h, x.p[1] - w / 2]); g([x.p[0], x.p[1] + w / 2]); }
-    else { var s = x.anchor === 'middle' ? -w / 2 : x.anchor === 'end' ? -w : 0; g([x.p[0] + s, x.p[1]]); g([x.p[0] + s + w, x.p[1] + x.h]); }
-    return r;
-  }
+  // the paper rectangle a text primitive covers: the box round the text as the writers draw it (SVG rotate about p,
+  // DXF group 50, the PDF matrix): the run [s, s + w] x [0, h] along the text, s by its anchor, turned by rot about p.
+  // (rfRL) It used to centre every text turned past 45° on p whatever its anchor (right only for 'middle') and to
+  // leave a text turned less than that unturned: a vertical ordinate value ('start' / 'end', rot 90) had its box half
+  // a text length down the sheet; a toleranced value on a turned dimension and a turned sketch text likewise.
+  function textRect(x) { return rectOfText(x.p, x.h, x.text, x.rot, x.anchor); }
   function rectsMeet(a, b, m) { return a.x0 < b.x1 + m && b.x0 < a.x1 + m && a.y0 < b.y1 + m && b.y0 < a.y1 + m; }
   // (rfKT) a Hole Callout that sits where the click put it by default (no lead of its own) is worked out before the
   // dimensions; a dimension placed by a click keeps its place, so the callout's text could land on the dimension's
@@ -2054,7 +2058,7 @@
     }
     if (d.kind === 'ordinate' || d.kind === 'baseline') {
       var hz2 = d.dir !== 'v', ax = hz2 ? 0 : 1, items = [{ ref: d.base, val: 0 }].concat(d.refs.map(function (r2, i) { return { ref: r2, val: (d.values || [])[i] || 0, vp: d.valueProps && d.valueProps[i] || null }; }));
-      var side = d.side || 1, sp = function (ref) { return ref.kind === 'dia' ? vw.toSheet(ref.c) : ref.kind === 'pt' ? vw.toSheet(ref.p) : null; };
+      var side = d.side || 1, sp = function (ref) { return ref.kind === 'dia' ? vw.toSheet(ref.sil ? [ref.c[0] + ref.sil[0] * ref.r, ref.c[1] + ref.sil[1] * ref.r] : ref.c) : ref.kind === 'pt' ? vw.toSheet(ref.p) : null; };   // (rfRL: sil, the silhouette's tangent point)
       // the feature point of a reference: a circle centre, or the end of an edge nearest the dimension side
       items.forEach(function (it) {
         var q = sp(it.ref);

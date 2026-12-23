@@ -314,13 +314,15 @@
         rfQVOK(); await rfQVDone();
         Dv = rfQVDoc(Dv.id);
         assert(JSON.stringify(Dv.scale) === '[3,1]' && /3 : 1/.test(Dv.name), 'detail 3:1: ' + Dv.name);
-        // drag the detail circle by its rim .5 to the right
+        // a press on the rim selects the detail; its centre point dragged .5 to the right moves the circle
+        // (rfRL, 2026-12-22: as in SolidWorks the rim now resizes the circle and the centre point moves it; this step
+        // dragged the rim to move, smoke rfRL b drags the rim to resize)
         var c0 = Dv.detail.c.slice(), cs = rfQVW(Tp.id).toSheet(c0), rr = Dv.detail.r * rfQVW(Tp.id).scale, rim = [cs[0] - rr * Math.SQRT1_2, cs[1] - rr * Math.SQRT1_2];
         rfQVMouse('mousemove', rim); rfQVMouse('mousedown', rim);
         var dk = UI.drawing.state.drag && UI.drawing.state.drag.kind;
         rfQVMouse('mouseup', rim); await rfQVDone();
         assert(dk === 'vhandle', 'the rim grabs the circle: ' + dk + ' ' + JSON.stringify(UI.drawing.state.sel));
-        await rfQVDrag(rim, [rim[0] + 0.5, rim[1]]);
+        await rfQVDrag(cs, [cs[0] + 0.5, cs[1]]);
         Dv = rfQVDoc(Dv.id);
         assert(Math.abs(Dv.detail.c[0] - c0[0] - 0.5) < 0.05 && Math.abs(Dv.detail.c[1] - c0[1]) < 0.05, 'circle moved: ' + JSON.stringify([c0, Dv.detail.c]));
         assert(rfQVDoc(Tp.id).x === Tp.x, 'the Top view stayed');

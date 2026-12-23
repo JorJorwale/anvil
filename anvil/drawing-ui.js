@@ -341,7 +341,8 @@
       // (the centre marks / centrelines of Auto insert need the views' linework: they go in once it is worked out)
       // (rfLG) File ▸ Make Drawing from Part (opts.layout 'part'): the same views every time (Drawing.partViews: a plate's
       // face and edge views; else Front / Top / Right, the isometric when it fits, a sheet-metal part's flat)
-      if (opts.layout === 'part' && !isAsm()) Drawing.partViews(dc, App.mesh, units(), { model: App.model, build: App.build, autoInsert: false });
+      if (dc.views.length) { /* (rfRL) a template's predefined views are this drawing's views, filled with the model */ }
+      else if (opts.layout === 'part' && !isAsm()) Drawing.partViews(dc, App.mesh, units(), { model: App.model, build: App.build, autoInsert: false });
       else Drawing.standard3View(dc, App.mesh, units(), Object.assign({}, opts, { autoInsert: false }));
       // (rfMZ) Model Items' default set includes Hole callouts: a Hole Wizard hole reads its callout ('Ø .201 THRU ALL' /
       // '⌵ Ø .385 X 82°'), not the faces' diameters (a countersink through a 14 ga sheet showed Ø.385 and Ø.255)
@@ -903,7 +904,8 @@
     if (/^(aux|crop|brk|bko|ahatch|magline)$/.test(D.tool) && DW.liveOverlay) DW.liveOverlay(g, H, svgNode, ghost);   // (rfW)
     if (D.tool === 'rmsec' && D.pending && DW.rmsecOverlay) DW.rmsecOverlay(g, H, svgNode, ghost);   // (rfCX) Removed Section
     if (DW.magOverlay) DW.magOverlay(g, H, svgNode);   // (rfAG) magnetic lines (not printed)
-    if (D.drag && D.drag.kind === 'vhandle' && DW.vhandleOverlay) DW.vhandleOverlay(g, H, svgNode);   // (rfQV) a cutting line / detail circle being dragged
+    if (DW.viewMarksOverlay) DW.viewMarksOverlay(g, H, svgNode);   // (rfRL) predefined views, the view with the focus (screen only)
+    if (DW.vhandleOverlay) DW.vhandleOverlay(g, H, svgNode);   // (rfQV) a cutting line / detail circle / break line being dragged; (rfRL) the selected detail's centre point
     if (D.tool === 'culeader' && DW.cuLeaderOverlay) DW.cuLeaderOverlay(g, H, svgNode);   // (rfCU2) the multi-jog leader being clicked
     if (D.tool === 'note' && DW.noteLeaderOverlay) DW.noteLeaderOverlay(g, H, svgNode);   // (rfKT) a note's leader before the note is placed
     if (D.tool === 'holecallout' && DW.calloutOverlay) DW.calloutOverlay(g, H, svgNode);   // (rfKX) the callout follows the pointer until the second click
@@ -1010,7 +1012,7 @@
     if (D.tool === 'centermark') { DW.centerMarkClick(p); return; }
     if (D.tool === 'centerline') { DW.centerlineClick(p); return; }
     if (D.tool === 'holecallout') { DW.holeCalloutClick(p); return; }
-    if (D.tool === 'ordinate' || D.tool === 'baseline') { DW.chainDimClick(p); return; }
+    if (D.tool === 'ordinate' || D.tool === 'baseline') { DW.chainDimClick(p, e); return; }   // (rfRL: Shift picks a circle's or arc's silhouette)
     if (D.tool === 'chamferdim') { DW.chamferClick(p); return; }
     if (D.tool === 'balloon' || D.tool === 'stackballoon') { DW.balloonClick(p); return; }
     if (D.tool === 'note') { DW.noteClick(p); return; }
@@ -1189,7 +1191,7 @@
     if (e.target && e.target.nodeType && D.host.contains(e.target)) {
       var q = toPaper(e), h = null;
       if (DW.skHover && DW.skHover(q, e)) return;   // (rfAO)
-      if (/^(place|project|section|detail|culeader)$/.test(D.tool) && D.pending) { D.pending.at = q; drawOverlay(); return; }   // (rfCU2: culeader, the multi-jog leader's rubber band)
+      if (/^(place|project|section|detail|culeader|predef)$/.test(D.tool) && D.pending) { D.pending.at = q; drawOverlay(); return; }   // (rfCU2: culeader, the multi-jog leader's rubber band)
       if (D.tool === 'note' && D.pending && D.pending.tip) { D.pending.at = q; drawOverlay(); return; }   // (rfKT) the note's leader follows the pointer
       if (D.tool === 'holecallout' && D.pending && D.pending.pick) { D.pending.at = q; drawOverlay(); return; }   // (rfKX) the picked hole's callout follows the pointer
       // (rfW) Auxiliary / Crop / Break follow the pointer; before its edge is picked, Auxiliary pre-highlights straight edges

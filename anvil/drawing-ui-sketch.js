@@ -57,8 +57,33 @@
   function items() { return D.sheet && doc() ? Drawing.sketchItems(doc()) : []; }
   function segDist(p, a, b) { return DW.segDist(p, a, b); }
   function inBox(p, b, m) { return p[0] >= b.x0 - m && p[0] <= b.x1 + m && p[1] >= b.y0 - m && p[1] <= b.y1 + m; }
-  function textBox(e) {
-    var CAP = 0.72, ls = String(e.text).split(/\r?\n/), w = 0;
+  // (rfRL) textBox(e, id): a sketch text's box before it is turned: along the run from e.p, the next lines below.
+  // e.rot turns it about e.p: textLocal takes a sheet point back into the box, textRectNode draws the box turned. id:
+  // the sketch entity that draws it (the text itself, or its block): a text with a $PRP link is as long as what it shows
+  function shownText(e, id) {
+    var t = String(e.text == null ? '' : e.text);
+    if (id == null || !/\$PRP/.test(t) || !D.sheet) return t;
+    var ps = (D.sheet.prims || []).filter(function (q) { return q.k === 'text' && q.sk === id; }), a = (+e.rot || 0) * Math.PI / 180, out = [];
+    // a primitive says which line it draws (q.tl): an empty line draws none, and a link's value can have lines of its own
+    ps.every(function (q) {
+      var step = (q.tl || 0) * e.h * 1.5, on = Math.hypot(q.p[0] - e.p[0] - Math.sin(a) * step, q.p[1] - e.p[1] + Math.cos(a) * step) < 1e-9 && Math.abs((+q.rot || 0) - (+e.rot || 0)) < 1e-9;
+      if (out.length && (!on || q.tl < out.length)) return false;   // the next text of the block
+      if (on) out[q.tl || 0] = q.text;
+      return true;
+    });
+    return out.length ? out.join('\n') : t;
+  }
+  function textLocal(e, p) {
+    var a = -(+e.rot || 0) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), x = p[0] - e.p[0], y = p[1] - e.p[1];
+    return a ? [e.p[0] + c * x - s * y, e.p[1] + s * x + c * y] : p;
+  }
+  function textRectNode(svgNode, e, id, H, pad, attrs, g) {
+    var b = textBox(e, id), a = Object.assign({}, attrs, { x: b.x0 - pad, y: H - b.y1 - pad, width: b.x1 - b.x0 + 2 * pad, height: b.y1 - b.y0 + 2 * pad });
+    if (+e.rot) a.transform = 'rotate(' + (-e.rot) + ' ' + e.p[0] + ' ' + (H - e.p[1]) + ')';
+    return svgNode('rect', a, g);
+  }
+  function textBox(e, id) {
+    var CAP = 0.72, ls = shownText(e, id).split(/\r?\n/), w = 0;
     ls.forEach(function (s) { w = Math.max(w, s.length * e.h * CAP * 0.78); });
     return { x0: e.p[0], x1: e.p[0] + Math.max(w, e.h), y0: e.p[1] - (ls.length - 1) * e.h * 1.5, y1: e.p[1] + e.h * CAP };
   }
@@ -70,9 +95,9 @@
     if (e.t === 'arc') return angIn(Math.atan2(p[1] - e.c[1], p[0] - e.c[0]) * 180 / Math.PI, e.a0, e.a1) ? Math.abs(Math.hypot(p[0] - e.c[0], p[1] - e.c[1]) - e.r) : Infinity;
     if (e.t === 'spline') { var sp = Drawing.sketchSpline(e.pts), d = Infinity; for (var i = 1; i < sp.length; i++) d = Math.min(d, segDist(p, sp[i - 1], sp[i])); return d; }
     if (e.t === 'point') return Math.hypot(p[0] - e.p[0], p[1] - e.p[1]);
-    if (e.t === 'text') return inBox(p, textBox(e), px(2)) ? 0 : Infinity;
+    if (e.t === 'text') return inBox(textLocal(e, p), textBox(e, it.id), px(2)) ? 0 : Infinity;
     if (e.t === 'dim') return inBox(p, it.dim.box, px(2)) ? 0 : Math.min.apply(null, it.dim.lines.map(function (l) { return segDist(p, l[0], l[1]); }).concat([Infinity]));
-    if (e.t === 'block') return Math.min.apply(null, (it.ents || []).map(function (be) { return distTo({ e: be }, p); }).concat([Infinity]));   // (rfPM) any of its entities
+    if (e.t === 'block') return Math.min.apply(null, (it.ents || []).map(function (be) { return distTo({ e: be, id: it.id }, p); }).concat([Infinity]));   // (rfPM) any of its entities
     return Infinity;
   }
   // hit(p, opts) -> { id, it, end } of the sketch item under p (an end within 7 px wins), or null
@@ -115,7 +140,8 @@
     }
     return out;
   }
-  function ownerAt(p) { var w = DW.viewAt(p); return w ? w.view.id : null; }
+  // (rfRL) Lock View Focus: what is sketched belongs to the view that has the focus, also outside its border
+  function ownerAt(p) { var f = Drawing.viewFocus ? Drawing.viewFocus(DW.doc()) : null; if (f != null) return f; var w = DW.viewAt(p); return w ? w.view.id : null; }
 
   // ------------------------------------------------------------------ tools
   function startTool(name) {
@@ -687,22 +713,22 @@
   DW.skOverlay = function (g, H, svgNode, sw, pad) {
     if (!D.sheet) return;
     var hotW = px(2.6), selW = px(3.2);
-    function geo(e, cls, w) {
+    function geo(e, cls, w, id) {
       var a = { class: cls, fill: 'none', 'stroke-width': w };
       if (e.t === 'line') svgNode('line', Object.assign(a, { x1: e.a[0], y1: H - e.a[1], x2: e.b[0], y2: H - e.b[1] }), g);
       else if (e.t === 'circle') svgNode('circle', Object.assign(a, { cx: e.c[0], cy: H - e.c[1], r: e.r }), g);
       else if (e.t === 'arc') { var n = 32, d = ''; for (var i = 0; i <= n; i++) { var t = (e.a0 + (e.a1 - e.a0) * i / n) * Math.PI / 180; d += (i ? 'L' : 'M') + (e.c[0] + e.r * Math.cos(t)) + ' ' + (H - e.c[1] - e.r * Math.sin(t)); } svgNode('path', Object.assign(a, { d: d }), g); }
       else if (e.t === 'spline') svgNode('path', Object.assign(a, { d: Drawing.sketchSpline(e.pts).map(function (q, i) { return (i ? 'L' : 'M') + q[0] + ' ' + (H - q[1]); }).join(' ') }), g);
       else if (e.t === 'point') svgNode('circle', Object.assign(a, { cx: e.p[0], cy: H - e.p[1], r: px(4) }), g);
-      else if (e.t === 'text') { var b = textBox(e); svgNode('rect', { class: 'dw-dbox' + (cls.indexOf('pre') < 0 ? ' sel' : ''), x: b.x0 - pad / 2, y: H - b.y1 - pad / 2, width: b.x1 - b.x0 + pad, height: b.y1 - b.y0 + pad, 'stroke-width': sw }, g); }
-      else if (e.t === 'block') Drawing.blockEnts(doc(), e).forEach(function (be) { if (be.t === 'text') { var tb = textBox(be); svgNode('rect', Object.assign({}, a, { x: tb.x0, y: H - tb.y1, width: tb.x1 - tb.x0, height: tb.y1 - tb.y0 }), g); } else geo(be, cls, w); });   // (rfPM)
+      else if (e.t === 'text') textRectNode(svgNode, e, id, H, pad / 2, { class: 'dw-dbox' + (cls.indexOf('pre') < 0 ? ' sel' : ''), 'stroke-width': sw }, g);
+      else if (e.t === 'block') Drawing.blockEnts(doc(), e).forEach(function (be) { if (be.t === 'text') textRectNode(svgNode, be, id, H, 0, a, g); else geo(be, cls, w); });   // (rfPM)
     }
     var ids = selIds(), hov = D.hover && D.hover.kind === 'sk' ? D.hover : null;
     if (ids.length || hov) items().forEach(function (it) {
       var sel = ids.indexOf(it.id) >= 0, ho = hov && hov.id === it.id;
       if (!sel && !ho) return;
       if (it.t === 'dim') { var b = it.dim.box; svgNode('rect', { class: 'dw-dbox' + (sel ? ' sel' : ''), x: b.x0 - pad / 2, y: H - b.y1 - pad / 2, width: b.x1 - b.x0 + pad, height: b.y1 - b.y0 + pad, 'stroke-width': sw }, g); return; }
-      geo(it.e, 'dw-hot' + (sel ? '' : ' pre') + ' dw-sk', sel ? selW : hotW);
+      geo(it.e, 'dw-hot' + (sel ? '' : ' pre') + ' dw-sk', sel ? selW : hotW, it.id);
       if (sel || ho) Drawing.sketchEnds(it.e).forEach(function (end) {
         if (it.e.t === 'text') return;
         var q = Drawing.sketchPoint(it.e, end), r = px(ho && hov.end === end ? 4 : 2.6);
@@ -750,7 +776,7 @@
     if (T === 'sk:relpick' && REL) REL.pts.forEach(function (q, i) { svgNode('circle', { class: 'dw-hot dw-rel-pick', cx: q[0], cy: H - q[1], r: px(5), fill: i ? '#3ba776' : '#2a2a2a', 'stroke-width': px(1) }, g); });
     if (T === 'sk:block' && P.at && P.spec) {   // (rfPM) the block where a click puts it
       var bn = P.spec.name.replace(/^lib:/, ''), src = /^lib:/.test(P.spec.name) ? { blocks: (function () { var o = {}; o[bn] = libRead()[bn]; return o; })() } : doc();
-      Drawing.blockEnts(src, { name: bn, p: P.at, scale: P.spec.scale, rot: P.spec.rot }).forEach(function (be) { if (be.t !== 'text') geo(be, 'dw-cut dw-blk-prev', gw); else { var tb = textBox(be); svgNode('rect', { class: 'dw-cut dw-blk-prev', x: tb.x0, y: H - tb.y1, width: tb.x1 - tb.x0, height: tb.y1 - tb.y0, fill: 'none', 'stroke-width': gw }, g); } });
+      Drawing.blockEnts(src, { name: bn, p: P.at, scale: P.spec.scale, rot: P.spec.rot }).forEach(function (be) { if (be.t !== 'text') geo(be, 'dw-cut dw-blk-prev', gw); else textRectNode(svgNode, be, null, H, 0, { class: 'dw-cut dw-blk-prev', fill: 'none', 'stroke-width': gw }, g); });
     }
     if (T === 'sk:relplace' && P.at && P.w) svgNode('rect', { class: 'dw-ghost', x: P.at[0] - P.w / 2, y: H - P.at[1] - P.h / 2, width: P.w, height: P.h, 'stroke-width': sw, 'stroke-dasharray': px(5) + ' ' + px(3) }, g);
   };
@@ -827,6 +853,7 @@
       var ri = -1;
       ins.items.forEach(function (it, i) { if (it && /^Drawing View ▸ Model/.test(it.label || '')) ri = i; });
       ins.items.splice(ri >= 0 ? ri + 1 : ins.items.length, 0, { label: 'Drawing View ▸ Relative To Model…', action: cmdRelativeView },
+        { label: 'Drawing View ▸ Predefined…', help: 'An empty view that knows its orientation, placed before there is anything to show; Insert Model fills it', checked: D.tool === 'predef', action: function () { DW.cmdPredefinedView(); } },   // (rfRL)
         { label: 'Drawing View ▸ Empty', action: function () { startTool('emptyview'); } });   // (lane drawing: SolidWorks' order)
     }
     // (lane drawing) View ▸ Hide/Show Annotations, as SolidWorks' drawing View menu has it

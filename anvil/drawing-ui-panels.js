@@ -357,6 +357,7 @@
   function renderTree() {
     var t = D.tree, dc = doc();
     if (!t || !dc) return;
+    treeDragInit(t);   // (rfRL) a view row dragged onto another sheet
     t.innerHTML = '';
     t.appendChild(row({ icon: 'drawing', name: dc.name, cls: 'dw-root', twisty: true, title: 'Drawing of ' + App.model.name }));
     t.appendChild(row({ icon: 'annotations', name: 'Annotations', depth: 1, badge: dc.autoDims ? 'model items' : '' }));
@@ -404,7 +405,8 @@
       var sel = D.sel && D.sel.kind === 'view' && D.sel.id === v.id;
       var w = D.sheet && D.sheet.views.filter(function (x) { return x.view.id === v.id; })[0];
       var st = w ? w.proj.stats : null;
-      var badge = v.kind === 'section' ? v.label + '-' + v.label : v.kind === 'detail' ? v.label + ' ' + Drawing.scaleText(v.scale || dc.sheet.scale) : v.kind === 'empty' ? 'Empty' : v.orient;
+      var badge = v.kind === 'section' ? v.label + '-' + v.label : v.kind === 'detail' ? v.label + ' ' + Drawing.scaleText(v.scale || dc.sheet.scale) : Drawing.isPredefinedView(v) ? 'Predefined *' + v.predefined.orient : v.kind === 'empty' ? 'Empty' : v.orient;   // (rfRL: Predefined)
+      if (Drawing.viewFocus(dc) === v.id) badge += ' (focus)';
       t.appendChild(row({ icon: v.kind === 'section' ? (v.section && v.section.removed ? 'removedSection' : 'sectionView') : v.kind === 'detail' ? 'detailView' : v.kind === 'projected' ? 'projView' : v.kind === 'flat' ? 'flatView' : 'drawingView', name: v.name, depth: 2, twisty: true, cls: 'dw-view' + (v.kind ? ' dw-' + v.kind : '') + (v.hidden ? ' dw-view-hidden' : ''), data: { view: String(v.id) }, sel: sel, badge: badge + (v.hidden ? ' (hidden)' : v.locked ? ' (locked)' : ''),   // (rfQV)
         title: v.name + (v.hidden ? ' (hidden: right-click \u25b8 Show)' : '') + ' \u2014 ' + v.orient + (v.scale ? ', scale ' + Drawing.scaleText(v.scale) : '') + (st ? ' \u2014 ' + st.visibleLines + ' visible / ' + st.hiddenLines + ' hidden lines, ' + st.visibleCircles + ' circles' : '') + '. Double-click for properties.',
         click: function () { D.sel = { kind: 'view', id: v.id }; drawOverlay(); renderTree(); },
@@ -431,6 +433,44 @@
     });
     allSheets.slice(act + 1).forEach(otherSheet);
     filterTree(t);
+  }
+  // (rfRL) a view's row dragged onto another sheet's row moves the view to that sheet, as in SolidWorks'
+  // FeatureManager (the same move as right-click ▸ Move to Sheet and Cut / Paste: DW.moveViewToSheet, one undo step;
+  // a view made from another goes with its parent only, and says so). The row under the pointer is marked while a
+  // view is dragged over a sheet it can go to.
+  var treeDrag = null;
+  function treeRowAt(e, sel) { var t = e.target; return t && t.closest ? t.closest(sel) : null; }
+  function treeDragMark(r) {
+    if (!D.tree) return;
+    [].forEach.call(D.tree.querySelectorAll('.dw-drop'), function (x) { if (x !== r) x.classList.remove('dw-drop'); });
+    if (r) r.classList.add('dw-drop');
+  }
+  function treeDragInit(t) {
+    if (t._dwViewDrag) return;
+    t._dwViewDrag = true;
+    t.addEventListener('mousedown', function (e) {
+      var r = e.button === 0 ? treeRowAt(e, '.ti.dw-view') : null;
+      treeDrag = r && r.dataset.view != null ? { id: r.dataset.view, x: e.clientX, y: e.clientY, moved: false } : null;
+    });
+    document.addEventListener('mousemove', function (e) {
+      if (!treeDrag || !D.active) return;
+      if (!treeDrag.moved && Math.hypot(e.clientX - treeDrag.x, e.clientY - treeDrag.y) < 5) return;
+      if (!treeDrag.moved) { treeDrag.moved = true; t.classList.add('dw-tree-dragging'); }
+      var r = treeRowAt(e, '.ti.dw-sheet-off');
+      treeDragMark(r);
+      var v = doc().views.filter(function (x) { return String(x.id) === treeDrag.id; })[0];
+      UI.setStatus(v ? (r ? 'Drop to move ' + v.name + ' to ' + r.querySelector('.nm').textContent + '.' : 'Drag ' + v.name + ' onto another sheet to move it there.') : 'Ready');
+    });
+    document.addEventListener('mouseup', function (e) {
+      var dg = treeDrag;
+      treeDrag = null;
+      if (!dg) return;
+      t.classList.remove('dw-tree-dragging'); treeDragMark(null);
+      if (!dg.moved || !D.active) return;
+      var r = treeRowAt(e, '.ti.dw-sheet-off'), v = doc().views.filter(function (x) { return String(x.id) === dg.id; })[0];
+      if (!r || !v || r.dataset.sheetIndex == null) { UI.setStatus('Ready'); return; }
+      DW.moveViewToSheet(v.id, +r.dataset.sheetIndex);
+    });
   }
   // (rfOC, lane drawdual; the part tree's rfNR2) the filter box: a row shows when its name holds the typed text (any
   // case), with the rows it sits under (its sheet, its view) so it is found where it is; the drawing's own row always
@@ -569,7 +609,11 @@
         // (rfQV) SolidWorks moves a drawing view to another sheet by Cut on one sheet and Paste on the other
         { label: 'Cut', key: 'Ctrl+X', help: 'Cut the selected drawing view, to paste it on another sheet', disabled: !(D.sel && D.sel.kind === 'view'), action: cutView },
         { label: 'Paste', key: 'Ctrl+V', help: 'Move the view that was cut onto this sheet, at the same place', disabled: !D.cut, action: pasteView },
-        { label: 'Delete', key: 'Del', disabled: !D.sel || D.sel.kind === 'sheet', action: deleteSelection }]) },
+        { label: 'Delete', key: 'Del', disabled: !D.sel || D.sel.kind === 'sheet', action: deleteSelection },
+        // (rfRL) SolidWorks' Edit ▸ Update View / Update All Views
+        { sep: true },
+        { label: 'Update View', help: 'Work the selected view out again from the model', disabled: !(D.sel && D.sel.kind === 'view'), action: function () { DW.cmdUpdateView(); } },
+        { label: 'Update All Views', help: 'Work every view out again from the model', action: function () { DW.cmdUpdateAllViews(); } }]) },
       { label: 'View', items: [{ label: 'Zoom to Fit', key: 'F', action: fitSheet }].concat(viewDisplayItems()) },
       { label: 'Insert', items: [
         { label: 'Sheet\u2026', action: function () { DW.addSheet(); } },
@@ -883,6 +927,21 @@
       deleteView: function (id) { deleteView(id, true); return summary(); },   // (rfKX) as Confirm Delete ▸ Yes
       tangent: function (id, mode) { setViewTangent(id, mode); return later(); },   // (rfDR: the new edges come from the worker)
       rotateView: function (id, deg) { if (!doc()) return null; edit(function (dc) { Drawing.setViewRotation(dc, id, deg); }); return later(); },   // (rfLA) Rotate View
+      // (rfRL) updateView(id) / updateAllViews(): the views worked out again from the model; lockViewFocus(id | null);
+      // alignView(id, refId, 'horizontal' | 'vertical', 'origin' | 'center'), alignView(id, null): Break Alignment,
+      // alignView(id, 'default'): Default Alignment; predefinedView({ orient, x, y, scale }); insertModel(id?): the
+      // predefined views (or one) filled with the model; moveBreakLine(id, i, 'a' | 'b', at); resizeDetail(id, r);
+      // dragSectionLine(id, piece, [u, v])
+      updateView: function (id) { if (!doc()) return null; DW.cmdUpdateView(id); return later(); },
+      updateAllViews: function () { if (!doc()) return null; DW.cmdUpdateAllViews(); return later(); },
+      lockViewFocus: function (id) { if (!doc()) return null; return annotApi(function (dc) { Drawing.setViewFocus(dc, id == null ? null : id); }); },
+      viewFocus: function () { return doc() ? Drawing.viewFocus(doc()) : null; },
+      alignView: function (id, ref, dir, by) { if (!doc()) return null; return annotApi(function (dc) { if (ref == null || ref === 'default') Drawing.setViewAlignment(dc, id, ref === 'default'); else Drawing.alignViewTo(dc, id, ref, dir, by); }); },
+      predefinedView: function (o) { if (!doc()) return null; return annotApi(function (dc) { Drawing.addPredefinedView(dc, o || {}); }); },
+      insertModel: function (id) { if (!doc()) return null; DW.cmdInsertModel(id); return later(); },
+      moveBreakLine: function (id, i, end, at) { if (!doc()) return null; return annotApi(function (dc) { var bw = DW.sheetView(id); Drawing.moveBreakLine(dc, id, i, end, at, bw && bw.proj); }); },
+      resizeDetail: function (id, r) { if (!doc()) return null; return annotApi(function (dc) { Drawing.resizeDetail(dc, id, r); }); },
+      dragSectionLine: function (id, piece, m) { if (!doc()) return null; return annotApi(function (dc) { Drawing.dragSectionLine(dc, DW.mesh(), id, piece, m); }); },
       // assembly drawings: Auto Balloon on a view (default: the selected view, else the isometric), the Bill of
       // Materials (anchor 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left', or { x, y } for its top-left corner),
       // bom(null) removes it

@@ -82,6 +82,9 @@
 #drawing-tree .ti.selected { background: var(--sw-row-sel, var(--sel)); box-shadow: inset 0 0 0 1px var(--sw-row-sel-line, var(--line)); }
 #drawing-tree .ti .nm { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 #drawing-tree .ti.dw-view-hidden .nm, #drawing-tree .ti.dw-view-hidden svg { opacity: .5; }   /* (rfQV) a hidden view's row, greyed as SolidWorks does */
+/* (rfRL) a view row dragged onto another sheet's row: the sheet it would go to */
+#drawing-tree .ti.dw-drop { background: var(--sw-row-sel, var(--sel)); box-shadow: inset 0 0 0 1px var(--dw-hot); }
+#drawing-tree.dw-tree-dragging, #drawing-tree.dw-tree-dragging .ti { cursor: grabbing; user-select: none; }
 #drawing-tree .ti .badge { flex: none; padding-left: 8px; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: pre; }
 #drawing-tree .ti.dw-root .nm { font-weight: 600; }
 #drawing-tree .ti.dw-ref { color: var(--muted); }
@@ -92,6 +95,12 @@
 .dw-props input[data-tb] { font-family: Consolas, "IBM Plex Mono", monospace; font-size: 12px; }
 /* Section View cutting line and Detail View circle previews */
 #dw-overlay .dw-cut { fill: none; stroke: var(--dw-hot); }
+/* (rfRL) on the screen only: a predefined view's border and orientation, the view that has the focus, the selected
+   detail's centre point */
+#dw-overlay .dw-cut.dw-predef, #dw-overlay .dw-cut.dw-predef-prev { stroke: var(--muted, #777); }
+#dw-overlay .dw-cut.dw-predef-prev { stroke: var(--dw-hot); }
+#dw-overlay .dw-predef-text { fill: var(--muted, #777); stroke: none; pointer-events: none; }
+#dw-overlay .dw-cut.dw-vhandle-centre { fill: var(--dw-hot); }
 /* (rfAG) magnetic lines for balloons: on screen only, never printed */
 #dw-overlay .dw-mag { fill: none; stroke: #b04fc8; opacity: 0.8; pointer-events: none; }
 #dw-overlay .dw-mag.pre { stroke: var(--dw-pre); opacity: 1; }

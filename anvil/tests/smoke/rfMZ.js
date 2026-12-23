@@ -227,7 +227,14 @@
       var ch = st.sheet.dims.slice(n0).filter(function (x) { return x.lock === 'h'; });
       assert(ch.map(function (x) { return x.text; }).join(',') === '1.000,1.000,3.000', 'chain: ' + ch.map(function (x) { return x.text; }).join(','));
       var lv = ch.map(function (x) { return x.at; });
-      assert(lv.every(function (y) { return Math.abs(y - lv[0]) < 1e-9; }) && w.toSheet([0, lv[0]])[1] > w.box.y1, 'one line above the view');
+      // (rfRL, 2026-12-22) This asked for the row above the view. It went there 6 mm past where Drawing.textRect put the
+      // top of the ordinate values written up the sheet, which was half a text length too low: the chain's line ran
+      // through their last figure. With the box where the text is drawn there is no room above them on this sheet, so
+      // the row goes under the view (chainLinearClick: 6 mm past the view's dimensions on that side, else the other
+      // side); either way it is one line and clear of the ordinate values.
+      var rowY = w.toSheet([0, lv[0]])[1], ordT = st.sheet.dims.filter(function (x) { return x.kind === 'ordinate' && x.view === w.view.id && x.tbox; }).map(function (x) { return x.tbox; });
+      assert(lv.every(function (y) { return Math.abs(y - lv[0]) < 1e-9; }) && (rowY > w.box.y1 || rowY < w.box.y0), 'one line outside the view: ' + rowY);
+      assert(ordT.length && ordT.every(function (t) { return rowY > t.y1 + 0.15 || rowY < t.y0 - 0.15; }), 'clear of the ordinate values: row ' + rowY + ', values ' + JSON.stringify(ordT));
       assert(!st.tool, 'Esc ended it');
       rfMZState.chain = ch.map(function (x) { return { view: x.view, index: x.index }; });
       rfMZState.ord = { view: od.view, index: od.index };

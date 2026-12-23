@@ -1106,6 +1106,7 @@
       var bn = v.bendNotes || Drawing.docOptions(doc()).bendNotes;
       return [
         { label: 'Properties…', action: function () { cmdViewProperties(v.id); } },
+        { label: 'Update View', help: 'Work this view out again from the model', action: function () { cmdUpdateView(v.id); } },   // (rfRL)
         { sep: true },
         { label: 'Bend Notes ▸ Notes on the Lines', checked: bn === 'notes', action: function () { setFlatViewProps(v.id, { bendNotes: 'notes' }); } },
         { label: 'Bend Notes ▸ Bend Table', checked: bn === 'table', action: function () { setFlatViewProps(v.id, { bendNotes: 'table' }); } },
@@ -1117,10 +1118,11 @@
         { label: 'Crop View ▸ Edit Crop', disabled: !v.crop, action: function () { editCrop(v.id); } },   // (rfPM) a cropped flat
         { label: 'Crop View ▸ Remove Crop', disabled: !v.crop, action: function () { removeCrop(v.id); } },
         { sep: true },
-        ].concat(lockHideItems(v), moveToSheetItems(v), [{ label: 'Delete', key: 'Del', action: function () { deleteView(v.id); } }]);
+        ].concat(alignItems(v), [{ sep: true }], lockHideItems(v), moveToSheetItems(v), [{ label: 'Delete', key: 'Del', action: function () { deleteView(v.id); } }]);
     }
-    return [
+    return (Drawing.isPredefinedView(v) ? [{ label: 'Insert Model', help: 'Fill this predefined view with ' + App.model.name, action: function () { cmdInsertModel(v.id); } }] : []).concat([   // (rfRL)
       { label: 'Properties\u2026', action: function () { cmdViewProperties(v.id); } },
+      { label: 'Update View', help: 'Work this view out again from the model', disabled: v.kind === 'empty', action: function () { cmdUpdateView(v.id); } },   // (rfRL)
       { sep: true },
       { label: 'Projected View', disabled: v.kind === 'detail', action: function () { D.sel = { kind: 'view', id: v.id }; cmdProjectedView(); } },
       { label: 'Auto Balloon', disabled: !isAsm() || v.kind === 'detail', action: function () { autoBalloonView(v.id); } },
@@ -1130,9 +1132,7 @@
       { label: 'Display \u25b8 Hidden Lines Visible', checked: v.display === 'hlv', action: function () { setViewDisplay(v.id, 'hlv'); } },
       { label: 'Display \u25b8 Hidden Lines Removed', checked: v.display === 'hlr', action: function () { setViewDisplay(v.id, 'hlr'); } },
       { label: 'Zoom/Pan/Rotate \u25b8 Rotate View\u2026', disabled: v.kind === 'detail' || v.kind === 'section', action: function () { cmdRotateView(v.id); } },   // (rfLA)
-      // (rfNL) SolidWorks' Alignment ▸ Break Alignment / Default Alignment
-      { label: 'Alignment ▸ Break Alignment', disabled: !Drawing.canAlignView(doc(), v.id) || !v.align, action: function () { if (tryEdit(function (dc) { Drawing.setViewAlignment(dc, v.id, false); })) UI.setStatus(v.name + ': alignment broken (it moves freely; Alignment ▸ Default Alignment lines it up again).'); } },
-      { label: 'Alignment ▸ Default Alignment', disabled: !Drawing.canAlignView(doc(), v.id) || !!v.align, action: function () { if (tryEdit(function (dc) { Drawing.setViewAlignment(dc, v.id, true); })) UI.setStatus(v.name + ' lined up with its parent view again.'); } },
+      ].concat(alignItems(v), [   // (rfRL: Align Horizontal / Vertical by Origin / Center; rfNL: Break / Default Alignment)
       { sep: true },
       { label: 'Tangent Edge \u25b8 Tangent Edges Visible', disabled: v.kind === 'detail', checked: v.tangent === 'visible', action: function () { setViewTangent(v.id, 'visible'); } },
       { label: 'Tangent Edge \u25b8 Tangent Edges With Font', disabled: v.kind === 'detail', checked: v.tangent === 'font', action: function () { setViewTangent(v.id, 'font'); } },
@@ -1144,71 +1144,288 @@
       { label: 'Broken-out Section ▸ Remove', disabled: !(v.brokenOut && v.brokenOut.length), action: function () { removeBrokenOut(v.id); } },
       { label: 'Area Hatch/Fill…', disabled: !hatchUnder(v), action: function () { var h = hatchUnder(v); if (h) cmdAreaHatch(v.id, h.g); } },
       { sep: true },
-      ].concat(lockHideItems(v), moveToSheetItems(v), [{ label: 'Delete', key: 'Del', action: function () { deleteView(v.id); } }]));
+      ].concat(lockHideItems(v), moveToSheetItems(v), [{ label: 'Delete', key: 'Del', action: function () { deleteView(v.id); } }]))));
   }
-  // (rfQV) a section's cutting line or a detail's circle under the pointer, to drag (SolidWorks moves them on the
-  // sheet and the view follows): { kind: 'secline' | 'detcircle', id (the section / detail view), w (its parent on
-  // the sheet), msg } or null. A removed section's line and a rotated parent are left to their PropertyManagers.
+  // (rfQV, rfRL) what SolidWorks drags on the sheet beside the views themselves, under the pointer (5 px):
+  //   secline    a piece of a section's cutting line (full, partial, half, offset, aligned: Drawing.sectionLineParts)
+  //   detcircle  a detail circle's rim or a detail profile's outline: resized (the profile about its centre)
+  //   detcentre  the centre point of the selected detail view's circle / profile: moved
+  //   brkline    a break line of a broken view: the kept length on that side changes
+  // -> { kind, id (the view that follows), w (the view the handle is drawn on), msg, … } or null. A removed section's
+  // line is left to its PropertyManager.
+  // a full / partial section's straight line on its parent, as drawing-render.js draws it
+  function fullCutLine(v, w) {
+    var sc = v.section, h = sc.axis === 'h', q = w.toSheet(h ? [0, sc.at] : [sc.at, 0]), B = w.box, ext = 5 * paperK(), lo, hi;
+    if (sc.partial) { var e0 = w.toSheet(h ? [sc.partial[0], sc.at] : [sc.at, sc.partial[0]]), e1 = w.toSheet(h ? [sc.partial[1], sc.at] : [sc.at, sc.partial[1]]); lo = h ? e0[0] : e0[1]; hi = h ? e1[0] : e1[1]; }
+    else { lo = h ? B.x0 - ext : B.y0 - ext; hi = h ? B.x1 + ext : B.y1 + ext; }
+    return h ? [[lo, q[1]], [hi, q[1]]] : [[q[0], lo], [q[0], hi]];
+  }
+  function cutPathPts(v, w) {
+    if (!v.section.type) return fullCutLine(v, w);
+    var cp = Drawing.sectionCutPath(v.section, w, paperK());
+    return cp ? cp.pts : [];
+  }
+  function detailOutlinePts(v, w) { var P = Drawing._.profilePts(v.detail); return P ? P.map(w.toSheet) : null; }
   function viewHandleAt(p) {
     if (!D.sheet || D.tool) return null;
-    var tol = pxToPaper(5), best = null, bd = tol, dc = doc();
+    var tol = pxToPaper(5), best = null, bd = tol, dc = doc(), k = paperK();
+    function take(d, h) { if (d < bd) { bd = d; best = h; } }
     dc.views.forEach(function (v) {
-      if (v.hidden || v.parent == null) return;
+      if (v.hidden) return;
+      // (rfRL) the break lines of a broken view
+      var wv = v.breaks && v.breaks.length ? sheetView(v.id) : null;
+      if (wv && wv.breaks) {
+        var ov = 3 * k, B0 = wv.box;
+        [['vertical', 0, 1], ['horizontal', 1, 0]].forEach(function (ax) {
+          (wv.breaks[ax[0]] || []).forEach(function (b) {
+            if (b.ix == null) return;
+            var lo = ax[1] ? B0.x0 : B0.y0, hi = ax[1] ? B0.x1 : B0.y1;
+            if (p[ax[2]] < lo - ov - tol || p[ax[2]] > hi + ov + tol) return;
+            [['lo', b.olo], ['hi', b.ohi]].forEach(function (e) {
+              take(Math.abs(p[ax[1]] - e[1]), { kind: 'brkline', id: v.id, w: wv, dir: ax[0], axis: ax[1], band: b, edge: e[0], end: (e[0] === 'lo') === (b.loEnd === 'a') ? 'a' : 'b',
+                msg: 'Break line of ' + v.name + ': drag it along the view; the length kept on that side changes.' });
+            });
+          });
+        });
+      }
+      if (v.parent == null) return;
       var w = sheetView(v.parent);
-      if (!w || w.view.rotate) return;
+      if (!w) return;   // (a parent turned by Rotate View too: its lines and circles are kept in the turned frame)
       if (v.kind === 'section' && v.section && !Drawing.isRemovedSection(v)) {
-        var sc = v.section, h = sc.axis === 'h', q = w.toSheet(h ? [0, sc.at] : [sc.at, 0]), B = w.box, ext = 5 * paperK();
-        var along = h ? p[0] : p[1], lo = h ? B.x0 - ext : B.y0 - ext, hi = h ? B.x1 + ext : B.y1 + ext;
-        if (sc.type || sc.partial) return;   // (a full line across the parent only: half / offset / aligned / partial lines are edited in the PM)
-        var dd = Math.abs(h ? p[1] - q[1] : p[0] - q[0]);
-        if (along >= lo && along <= hi && dd < bd) { bd = dd; best = { kind: 'secline', id: v.id, w: w, msg: 'Cutting line ' + (v.label || '') + '-' + (v.label || '') + ': drag it across the view; the section follows (it snaps to hole centres).' }; }
-      } else if (v.kind === 'detail' && v.detail && !v.detail.shape) {
-        var c = w.toSheet(v.detail.c), r = v.detail.r * w.scale, dr = Math.abs(Math.hypot(p[0] - c[0], p[1] - c[1]) - r);
-        if (dr < bd) { bd = dr; best = { kind: 'detcircle', id: v.id, w: w, msg: 'Detail circle ' + (v.label || '') + ': drag it to another place on the view; the detail follows.' }; }
+        var pts = cutPathPts(v, w), parts = Drawing.sectionLineParts(v), nm = 'Cutting line ' + (v.label || '') + '-' + (v.label || '');
+        for (var i = 0; i + 1 < pts.length && i < parts.length; i++) {
+          if (Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) < 1e-9) continue;
+          var P = parts[i];
+          take(segDist(p, pts[i], pts[i + 1]), { kind: 'secline', id: v.id, w: w, part: i, key: P.key,
+            msg: nm + (P.key === 'at' ? (v.section.type ? ': drag this leg across the view' : ': drag it across the view') + '; the section follows (it snaps to hole centres).' :
+              P.key === 'angle' ? ': drag this leg round its centre; the section follows (it snaps to hole centres).' : ': drag this step along the line; the section follows (it snaps to hole centres).') });
+        }
+      } else if (v.kind === 'detail' && v.detail) {
+        var dt = v.detail, c = w.toSheet(dt.c), dcen = Math.hypot(p[0] - c[0], p[1] - c[1]), lbl = 'Detail ' + (dt.shape ? 'profile ' : 'circle ') + (v.label || '');
+        // the centre point shows on the selected detail (SolidWorks: select the circle, drag its centre): it wins there
+        if (D.sel && D.sel.kind === 'view' && D.sel.id === v.id && dcen < tol) take(dcen * 0.25, { kind: 'detcentre', id: v.id, w: w, msg: lbl + ': drag its centre to another place on the view; the detail follows.' });
+        var how = ': drag it to resize it; drag its centre point to move it. The detail follows.';
+        if (!dt.shape) take(Math.abs(dcen - dt.r * w.scale), { kind: 'detcircle', id: v.id, w: w, msg: lbl + how });
+        else { var O = detailOutlinePts(v, w); if (O) O.forEach(function (q, j) { take(segDist(p, q, O[(j + 1) % O.length]), { kind: 'detcircle', id: v.id, w: w, msg: lbl + how }); }); }
       }
     });
     return best;
   }
-  // where the dragged handle would go now: { at } for a cutting line (snapped to circle centres within 8 px), { c } for
-  // a detail circle (parent frame)
+  // where the dragged handle would go now:
+  //   secline   { part, m (parent frame; snapped to circle centres within 8 px), at? (a full line's place) }
+  //   detcircle { r }    detcentre { c }    brkline { i, end, at (clamped clear of the other line, the next break and the part's end) }
   function handleTarget(dg, p) {
     var h = dg.h, w = h.w, v = Drawing.findView(doc(), h.id), dp = [p[0] - dg.start[0], p[1] - dg.start[1]];
     if (h.kind === 'secline') {
-      var ax = v.section.axis, mp = w.fromSheet(p), at = ax === 'h' ? mp[1] : mp[0], snap = pxToPaper(8), best = snap;
-      w.proj.circles.visible.concat(w.proj.circles.hidden).forEach(function (cc) { var cs = w.toSheet(cc.c), d = ax === 'h' ? Math.abs(cs[1] - p[1]) : Math.abs(cs[0] - p[0]); if (d < best) { best = d; at = ax === 'h' ? cc.c[1] : cc.c[0]; } });
-      return { at: at };
+      var sc = v.section, hz = sc.axis === 'h', m = w.fromSheet(p), snap = pxToPaper(8), best = snap;
+      // across the line for a leg that cuts, along it for a step / a half section's centre, the point itself for a turned leg
+      var comp = h.key === 'at' ? (hz ? 1 : 0) : h.key === 'angle' ? -1 : (hz ? 0 : 1);
+      w.proj.circles.visible.concat(w.proj.circles.hidden).forEach(function (cc) {
+        var cs = w.toSheet(cc.c), d = comp < 0 ? Math.hypot(cs[0] - p[0], cs[1] - p[1]) : Math.abs(cs[comp] - p[comp]);
+        if (d < best) { best = d; if (comp < 0) m = cc.c.slice(); else m[comp] = cc.c[comp]; }
+      });
+      return { part: h.part, m: m, at: h.key === 'at' && !sc.type ? (hz ? m[1] : m[0]) : null };
+    }
+    if (h.kind === 'brkline') {
+      var b = v.breaks[h.band.ix], bd = h.band, X = (h.edge === 'lo' ? bd.lo : bd.hi) + dp[h.axis];
+      var at = bd.loEnd === 'a' ? b.a + (X - bd.lo) * (b.b - b.a) / (bd.hi - bd.lo) : b.b + (X - bd.lo) * (b.a - b.b) / (bd.hi - bd.lo);
+      var eps = pxToPaper(3) / w.scale, lo = -Infinity, hi = Infinity;
+      if (h.end === 'a') hi = b.b - eps; else lo = b.a + eps;
+      v.breaks.forEach(function (o, j) { if (j === bd.ix || o.dir !== b.dir) return; if (o.b < b.a) lo = Math.max(lo, o.b + eps); else if (o.a > b.b) hi = Math.min(hi, o.a - eps); });
+      // the line stays on the view's geometry (SolidWorks): a sliver of the part is kept beyond it
+      var ext = Drawing.breakLineLimits(w.proj, b.dir);
+      if (ext) { if (h.end === 'a') lo = Math.max(lo, Math.min(ext[0] + eps, hi)); else hi = Math.min(hi, Math.max(ext[1] - eps, lo)); }
+      return { i: bd.ix, end: h.end, at: Math.max(lo, Math.min(hi, at)) };
     }
     var c0 = w.toSheet(v.detail.c);
-    return { c: w.fromSheet([c0[0] + dp[0], c0[1] + dp[1]]) };
+    if (h.kind === 'detcentre') return { c: w.fromSheet([c0[0] + dp[0], c0[1] + dp[1]]) };
+    // the rim / outline follows the pointer: a circle's radius is the pointer's distance from the centre; a profile
+    // grows by the same ratio from where it was grabbed
+    var d1 = Math.hypot(p[0] - c0[0], p[1] - c0[1]), d0 = Math.hypot(dg.start[0] - c0[0], dg.start[1] - c0[1]), minR = pxToPaper(4) / w.scale;
+    return { r: Math.max(minR, v.detail.shape ? v.detail.r * (d0 > 1e-9 ? d1 / d0 : 1) : d1 / w.scale) };
+  }
+  // the handle as it would be after the drop, on a copy of the view (null when the engine refuses the place)
+  function handlePreview(dg, t) {
+    var v = Drawing.findView(doc(), dg.h.id), cp = { views: [JSON.parse(JSON.stringify(v))] }, v2 = cp.views[0];
+    try {
+      if (dg.h.kind === 'secline') { delete v2.section.scaleWithModel; Drawing.dragSectionLine(cp, null, v2.id, t.part, t.m); }
+      else if (dg.h.kind === 'detcentre') Drawing.moveDetailCircle(cp, v2.id, t.c);
+      else if (dg.h.kind === 'detcircle') Drawing.resizeDetail(cp, v2.id, t.r);
+      else Drawing.moveBreakLine(cp, v2.id, t.i, t.end, t.at);
+    } catch (e) { return null; }
+    return v2;
   }
   function vhandleOverlay(g, H, svgNode) {
-    var dg = D.drag;
-    if (!dg || dg.kind !== 'vhandle' || !dg.moved || !dg.at) return;
-    var t = handleTarget(dg, dg.at), w = dg.h.w, v = Drawing.findView(doc(), dg.h.id), ext = 5 * paperK(), B = w.box;
-    if (t.at != null) {
-      var q = w.toSheet(v.section.axis === 'h' ? [0, t.at] : [t.at, 0]), a = v.section.axis === 'h' ? [B.x0 - ext, q[1]] : [q[0], B.y0 - ext], b = v.section.axis === 'h' ? [B.x1 + ext, q[1]] : [q[0], B.y1 + ext];
-      svgNode('line', { class: 'dw-cut', x1: a[0], y1: H - a[1], x2: b[0], y2: H - b[1], 'stroke-width': pxToPaper(2), 'stroke-dasharray': pxToPaper(12) + ' ' + pxToPaper(3) + ' ' + pxToPaper(3) + ' ' + pxToPaper(3) }, g);
+    var dg = D.drag, dragging = dg && dg.kind === 'vhandle' && dg.moved && dg.at;
+    // (rfRL) the selected detail view's centre point on its parent: the handle that moves the circle / profile
+    var sv = !D.tool && D.sel && D.sel.kind === 'view' ? Drawing.findView(doc(), D.sel.id) : null;
+    if (sv && sv.kind === 'detail' && sv.detail && !sv.hidden && !(dragging && dg.h.id === sv.id)) {
+      var pw = sheetView(sv.parent);
+      if (pw) { var cc = pw.toSheet(sv.detail.c), hs = pxToPaper(3.5); svgNode('rect', { class: 'dw-cut dw-vhandle-centre', x: cc[0] - hs, y: H - cc[1] - hs, width: 2 * hs, height: 2 * hs, 'stroke-width': pxToPaper(1.5) }, g); }
+    }
+    if (!dragging) return;
+    var h = dg.h, w = h.w, t = handleTarget(dg, dg.at), v2 = handlePreview(dg, t), sw2 = pxToPaper(2);
+    if (!v2) return;
+    if (h.kind === 'secline') {
+      var pts = cutPathPts(v2, w);
+      svgNode('path', { class: 'dw-cut dw-vhandle-line', d: pts.map(function (q, i) { return (i ? 'L' : 'M') + q[0] + ' ' + (H - q[1]); }).join(' '), fill: 'none', 'stroke-width': sw2, 'stroke-dasharray': pxToPaper(12) + ' ' + pxToPaper(3) + ' ' + pxToPaper(3) + ' ' + pxToPaper(3) }, g);
+    } else if (h.kind === 'brkline') {
+      var ov = 3 * paperK(), B = w.box, X = dg.at[h.axis], bd = h.band;
+      // (the line under the pointer, held where the engine would stop it)
+      var b = Drawing.findView(doc(), h.id).breaks[bd.ix], at0 = h.end === 'a' ? b.a : b.b, X0 = h.edge === 'lo' ? bd.olo : bd.ohi;
+      X = X0 + (t.at - at0) * (bd.hi - bd.lo) / (b.b - b.a) * (bd.loEnd === 'a' ? 1 : -1);
+      var a = h.axis ? [B.x0 - ov, X] : [X, B.y0 - ov], e = h.axis ? [B.x1 + ov, X] : [X, B.y1 + ov];
+      svgNode('line', { class: 'dw-cut dw-vhandle-line', x1: a[0], y1: H - a[1], x2: e[0], y2: H - e[1], 'stroke-width': sw2 }, g);
     } else {
-      var c = w.toSheet(t.c);
-      svgNode('circle', { class: 'dw-cut', cx: c[0], cy: H - c[1], r: v.detail.r * w.scale, fill: 'none', 'stroke-width': pxToPaper(2) }, g);
+      var c = w.toSheet(v2.detail.c), O = detailOutlinePts(v2, w);
+      if (O) svgNode('path', { class: 'dw-cut dw-vhandle-line', d: O.map(function (q, i) { return (i ? 'L' : 'M') + q[0] + ' ' + (H - q[1]); }).join(' ') + ' Z', fill: 'none', 'stroke-width': sw2 }, g);
+      else svgNode('circle', { class: 'dw-cut dw-vhandle-line', cx: c[0], cy: H - c[1], r: v2.detail.r * w.scale, fill: 'none', 'stroke-width': sw2 }, g);
     }
   }
-  // the drop: one undo step (the section / detail worked out again)
+  // the drop: one undo step (the section / detail / broken view worked out again)
   function dropViewHandle(dg) {
-    var t = handleTarget(dg, dg.at || dg.start), id = dg.h.id;
-    var ok = tryEdit(function (dc) { if (t.at != null) Drawing.moveSectionLine(dc, mesh(), id, t.at); else Drawing.moveDetailCircle(dc, id, t.c); });
-    if (ok) UI.setStatus(t.at != null ? 'Cutting line moved to ' + Drawing.fmtDim(t.at, units()) + ' ' + units() + '; the section follows.' : 'Detail circle moved; the detail follows.');
+    var t = handleTarget(dg, dg.at || dg.start), id = dg.h.id, kind = dg.h.kind;
+    var ok = tryEdit(function (dc) {
+      if (kind === 'secline') Drawing.dragSectionLine(dc, mesh(), id, t.part, t.m);
+      else if (kind === 'detcentre') Drawing.moveDetailCircle(dc, id, t.c);
+      else if (kind === 'detcircle') Drawing.resizeDetail(dc, id, t.r);
+      else Drawing.moveBreakLine(dc, id, t.i, t.end, t.at);
+    });
+    if (ok) UI.setStatus(kind === 'secline' ? (t.at != null ? 'Cutting line moved to ' + Drawing.fmtDim(t.at, units()) + ' ' + units() + '; the section follows.' : 'Cutting line changed; the section follows.') :
+      kind === 'detcentre' ? 'Detail circle moved; the detail follows.' : kind === 'detcircle' ? 'Detail circle resized to R ' + Drawing.fmtDim(t.r, units()) + ' ' + units() + '; the detail follows.' :
+      'Break line moved to ' + Drawing.fmtDim(t.at, units()) + ' ' + units() + '; the view closes up again.');
     return ok;
   }
   DW.viewHandleAt = viewHandleAt; DW.vhandleOverlay = vhandleOverlay; DW.dropViewHandle = dropViewHandle;
+  // ------------------------------------------------------------------ (rfRL, 2026-12-22) view commands SolidWorks has
+  // Update View (the selected view / the view right-clicked) and Update All Views (Edit menu): worked out again from
+  // the model (Drawing.updateViews); nothing in the drawing changes, so no undo step
+  function cmdUpdateView(id) {
+    var dc = doc(), v = id != null ? Drawing.findView(dc, id) : D.sel && D.sel.kind === 'view' ? Drawing.findView(dc, D.sel.id) : null;
+    if (!v) { UI.toast('Update View: select a drawing view first (Edit ▸ Update All Views does every view).'); return null; }
+    settle();
+    var n = Drawing.updateViews(dc, mesh(), [v.id]);
+    D.lastUpdate = { view: v.id, dropped: n };
+    render();
+    UI.setStatus(v.name + ' updated: worked out again from the model.');
+    return n;
+  }
+  function cmdUpdateAllViews() {
+    if (!doc()) return null;
+    settle();
+    var n = Drawing.updateViews(doc(), mesh(), null);
+    D.lastUpdate = { view: null, dropped: n };
+    render();
+    UI.setStatus('All views updated: every view worked out again from the model.');
+    return n;
+  }
+  // Lock View Focus / Unlock View Focus (a view's and the sheet's right-click): while a view has the focus, what is
+  // sketched on the sheet belongs to it, also outside its border (drawing-ui-sketch.js ownerAt)
+  function setViewFocus(id) {
+    var v = id != null ? Drawing.findView(doc(), id) : null;
+    if (!tryEdit(function (dc) { Drawing.setViewFocus(dc, id); })) return false;
+    drawOverlay(); DW.renderTree();
+    UI.setStatus(v ? 'View focus locked on ' + v.name + ': what you sketch belongs to it, also outside its border. Right-click ▸ Unlock View Focus frees it.' : 'View focus unlocked.');
+    return true;
+  }
+  function focusItems(v) {
+    var f = Drawing.viewFocus(doc());
+    if (v && f !== v.id) return [{ label: 'Lock View Focus', help: 'Sketch entities drawn from now on belong to this view, also outside its border', action: function () { setViewFocus(v.id); } }];
+    return f != null ? [{ label: 'Unlock View Focus', help: 'Sketch entities go to the view under the pointer again, or to the sheet', action: function () { setViewFocus(null); } }] : [];
+  }
+  // Alignment ▸ Align Horizontal / Vertical by Origin / Center: pick the command on the view, then click the view to
+  // align it with (Drawing.alignViewTo, one undo step). Esc cancels.
+  var ALIGN_CMDS = [['h', 'origin', 'Align Horizontal by Origin'], ['v', 'origin', 'Align Vertical by Origin'], ['h', 'center', 'Align Horizontal by Center'], ['v', 'center', 'Align Vertical by Center']];
+  function cmdAlignView(id, dir, by) {
+    var v = Drawing.findView(doc(), id), nm = ALIGN_CMDS.filter(function (c) { return c[0] === dir && c[1] === by; })[0];
+    if (!v || !nm) return;
+    if (UI.hasPM && UI.hasPM()) UI.pmCancel();
+    startTool('alignview', { id: id, dir: dir, by: by, name: nm[2] });
+    D.sel = { kind: 'view', id: id }; drawOverlay(); DW.renderTree();
+    UI.setStatus(nm[2] + ': click the view to align ' + v.name + ' with. Esc cancels.');
+  }
+  function alignViewClick(p) {
+    var P = D.pending, w = viewAt(p), v = Drawing.findView(doc(), P.id);
+    if (!w || !v || w.view.id === P.id) { UI.setStatus(P.name + ': click another view (the one ' + (v ? v.name : 'the view') + ' lines up with). Esc cancels.'); return; }
+    var ok = tryEdit(function (dc) { Drawing.alignViewTo(dc, P.id, w.view.id, P.dir, P.by); });
+    endTool(ok ? v.name + ' aligned ' + (P.dir === 'v' ? 'vertically' : 'horizontally') + ' with ' + w.view.name + ' by ' + (P.by === 'center' ? 'center' : 'origin') + '; it slides along that line and follows it. Alignment ▸ Break Alignment frees it.' : null);
+    D.sel = { kind: 'view', id: P.id }; drawOverlay(); DW.renderTree();
+  }
+  function alignItems(v) {
+    var can = Drawing.canAlignView(doc(), v.id), others = doc().views.some(function (o) { return o.id !== v.id && !o.hidden; });
+    return ALIGN_CMDS.map(function (c) {
+      return { label: 'Alignment ▸ ' + c[2], disabled: !others, checked: !!(v.alignTo && v.alignTo.dir === c[0] && v.alignTo.by === c[1]), action: function () { cmdAlignView(v.id, c[0], c[1]); } };
+    }).concat([
+      // (rfNL) SolidWorks' Alignment ▸ Break Alignment / Default Alignment
+      { label: 'Alignment ▸ Break Alignment', disabled: !(v.alignTo || (can && v.align)), action: function () { if (tryEdit(function (dc) { Drawing.setViewAlignment(dc, v.id, false); })) UI.setStatus(v.name + ': alignment broken (it moves freely; Alignment ▸ Default Alignment lines it up again).'); } },
+      { label: 'Alignment ▸ Default Alignment', disabled: !(v.alignTo || (can && !v.align)), action: function () { if (tryEdit(function (dc) { Drawing.setViewAlignment(dc, v.id, true); })) UI.setStatus(can ? v.name + ' lined up with its parent view again.' : v.name + ': back to its default alignment (none: it moves freely).'); } }
+    ]);
+  }
+  // Predefined View (Insert ▸ Drawing View ▸ Predefined): pick the orientation, click where it goes: an empty view
+  // that knows its orientation. Insert Model (its right-click, or anvil.drawing.insertModel) fills the predefined
+  // views with the drawing's model.
+  var PREDEF_ORIENTS = ['Front', 'Back', 'Left', 'Right', 'Top', 'Bottom', 'Isometric', 'Trimetric', 'Dimetric'].filter(function (o) { return Drawing.ORIENTS.indexOf(o) >= 0; });
+  function cmdPredefinedView() {
+    if (D.tool === 'predef') { endToolPM(); return; }
+    toolPM({
+      title: 'Predefined View', icon: 'drawingView', command: 'predefinedView', noFocus: true,
+      message: 'Pick the orientation, then click on the sheet where the view goes. It stays empty until Insert Model (right-click it) fills it. Esc cancels.',
+      values: { orient: 'Front' },
+      groups: [{ title: 'Orientation', fields: [{ type: 'select', key: 'orient', label: 'View orientation', options: PREDEF_ORIENTS.map(function (o) { return [o, '*' + o]; }) }] }],
+      onChange: function (val) { if (D.pending && D.tool === 'predef') { D.pending.orient = val.orient; drawOverlay(); } }
+    }, 'predef', { orient: 'Front', at: null });
+    UI.setStatus('Predefined View: click where the view goes. Esc cancels.');
+  }
+  function predefClick(p) {
+    var P = D.pending, o = (UI.pmValues && UI.pmValues() && UI.pmValues().orient) || P.orient || 'Front', v = null;
+    if (!tryEdit(function (dc) { v = Drawing.addPredefinedView(dc, { orient: o, x: p[0], y: p[1] }); })) return;
+    var id = v.id;
+    endToolPM();
+    D.sel = { kind: 'view', id: id }; drawOverlay(); DW.renderTree();
+    UI.setStatus('Predefined view *' + o + ' placed. Right-click it ▸ Insert Model fills it with ' + App.model.name + '.');
+  }
+  function cmdInsertModel(id) {
+    var dc = doc(), todo = dc.views.filter(function (v) { return Drawing.isPredefinedView(v) && (id == null || v.id === id); });
+    var all = id == null ? null : [id];
+    if (!todo.length && id != null) { UI.toast('Insert Model fills a predefined view (Insert ▸ Drawing View ▸ Predefined).'); return 0; }
+    var n = 0;
+    try { n = Drawing.fillPredefinedViews(JSON.parse(JSON.stringify(dc)), all).length; } catch (err) { UI.toast(err.message); return 0; }
+    if (!n) { UI.toast('Insert Model: this drawing has no predefined view to fill (Insert ▸ Drawing View ▸ Predefined).'); return 0; }
+    DW.editView(function (d2) { return Drawing.fillPredefinedViews(d2, all)[0] || d2.views[0]; }, { insert: true });
+    UI.setStatus(App.model.name + ' inserted into ' + (n === 1 ? 'the predefined view.' : n + ' predefined views.'));
+    return n;
+  }
+  // on the screen only (never printed or exported): a predefined view's border and orientation, the view that has the
+  // focus, and the Predefined View tool's box under the pointer
+  function viewMarksOverlay(g, H, svgNode) {
+    if (!D.sheet) return;
+    var k = paperK(), dc = doc();
+    function box(b, cls, dash) { svgNode('rect', { class: cls, x: b.x0, y: H - b.y1, width: b.x1 - b.x0, height: b.y1 - b.y0, fill: 'none', 'stroke-width': pxToPaper(1.2), 'stroke-dasharray': dash ? pxToPaper(5) + ' ' + pxToPaper(3) : null }, g); }
+    function tag(p, s) { var t = svgNode('text', { class: 'dw-predef-text', x: p[0], y: H - p[1], 'font-size': pxToPaper(11), 'text-anchor': 'middle', fill: '#555' }, g); t.textContent = s; }
+    D.sheet.views.forEach(function (w) {
+      if (!Drawing.isPredefinedView(w.view)) return;
+      box(w.box, 'dw-cut dw-predef', true);
+      tag([(w.box.x0 + w.box.x1) / 2, w.box.y1 + pxToPaper(4)], '*' + w.view.predefined.orient);
+    });
+    var f = Drawing.viewFocus(dc), fw = f != null ? sheetView(f) : null;
+    if (fw) { var m = 3 * k; box({ x0: fw.box.x0 - m, y0: fw.box.y0 - m, x1: fw.box.x1 + m, y1: fw.box.y1 + m }, 'dw-cut dw-view-focus', false); }
+    if (D.tool === 'predef' && D.pending && D.pending.at) {
+      var a = D.pending.at, h = 12.7 * k;
+      box({ x0: a[0] - h, y0: a[1] - h, x1: a[0] + h, y1: a[1] + h }, 'dw-cut dw-predef-prev', true);
+      tag([a[0], a[1] + h + pxToPaper(4)], '*' + (D.pending.orient || 'Front'));
+    }
+  }
+  DW.cmdUpdateView = cmdUpdateView; DW.cmdUpdateAllViews = cmdUpdateAllViews; DW.setViewFocus = setViewFocus; DW.focusItems = focusItems; DW.cmdAlignView = cmdAlignView;
+  DW.cmdPredefinedView = cmdPredefinedView; DW.cmdInsertModel = cmdInsertModel; DW.viewMarksOverlay = viewMarksOverlay;
   // (rfQV) SolidWorks' Lock View Position and Hide / Show on a view's right-click (and its FeatureManager row)
   function lockHideItems(v) {
     var locked = !!v.locked, hidden = !!v.hidden;
     return [
+      ].concat(focusItems(v), [   // (rfRL) Lock View Focus / Unlock View Focus
       { label: 'Lock View Position', checked: locked, help: 'Keep the view where it is: a drag no longer moves it (its parent still takes it along)', action: function () { if (tryEdit(function (dc) { Drawing.setViewLocked(dc, v.id, !locked); })) UI.setStatus(v.name + (locked ? ' can be dragged again.' : ': position locked (right-click ▸ Lock View Position again to free it).')); } },
       { label: hidden ? 'Show' : 'Hide', help: hidden ? 'Put the hidden view back on the sheet' : 'Take the view off the sheet and the exports; its row stays in the FeatureManager to show it again', action: function () { if (tryEdit(function (dc) { Drawing.setViewHidden(dc, v.id, !hidden); })) { if (!hidden && D.sel && D.sel.id === v.id) D.sel = null; UI.setStatus(v.name + (hidden ? ' shown.' : ' hidden: right-click its FeatureManager row ▸ Show puts it back.')); } } },
       { sep: true }
-    ];
+    ]);
   }
   // (rfLA) SolidWorks' Rotate Drawing View dialog: Drawing view angle (degrees, counter-clockwise), Apply; one undo
   // step. Any angle: its dimensions, centre marks and notes turn with it (rfLG); a break or a rectangular crop turns in
@@ -1253,9 +1470,11 @@
       { label: 'Model View\u2026', action: cmdModelView },
       { label: 'Model Items…', checked: !!(doc() && doc().autoDims), action: function () { if (DW.cmdModelItemsPM) DW.cmdModelItemsPM(); else cmdModelItems(); } },
       { label: 'Document Properties\u2026', action: cmdDocProps },
+      { label: 'Update All Views', help: 'Work every view out again from the model', action: cmdUpdateAllViews }   // (rfRL)
+      ].concat(focusItems(null), [
       { sep: true },
       { label: 'Zoom to Fit', key: 'F', action: fitSheet }
-    ];
+    ]);
   }
 
 
@@ -1727,21 +1946,49 @@
     var name = fixed ? (fixed === 'h' ? 'Horizontal' : 'Vertical') + ' Ordinate Dimension' : kind === 'ordinate' ? 'Ordinate Dimension' : 'Baseline Dimension';
     toolPM({
       title: name, icon: fixed ? (fixed === 'h' ? 'ordinateH' : 'ordinateV') : kind === 'ordinate' ? 'ordinateDim' : 'baselineDim', command: tool,
-      message: 'Click the base (an edge or hole) in an orthographic view, then each feature to dimension from it' + (fixed ? ', ' + (fixed === 'h' ? 'horizontally' : 'vertically') : '') + '. ✓ ends.',
+      message: 'Click the base (an edge, vertex or hole) in an orthographic view, then each edge, vertex, hole or arc to dimension from it (Shift+click a circle or arc: its silhouette)' + (fixed ? ', ' + (fixed === 'h' ? 'horizontally' : 'vertically') : '') + '. ✓ ends.',
       values: { dir: fixed || 'h' },
       groups: fixed ? [] : [{ title: 'Direction', fields: [{ type: 'select', key: 'dir', label: 'Measure', options: [['h', 'Horizontal'], ['v', 'Vertical']] }] }],
       onChange: function (v) { if (D.pending && !D.pending.dim && !D.pending.fixed) D.pending.dir = v.dir === 'v' ? 'v' : 'h'; }
     }, tool, { kind: kind, dir: fixed || 'h', fixed: fixed, view: null, base: null, dim: null });
     UI.setStatus(name + ': click the base edge or hole. Esc ends.');
   }
-  function chainDimClick(p) {
-    var ent = entityAt(p), P = D.pending, name = P.fixed ? (P.fixed === 'h' ? 'Horizontal Ordinate' : 'Vertical Ordinate') : P.kind === 'ordinate' ? 'Ordinate' : 'Baseline';
-    if (!ent) { UI.setStatus(name + ': click an edge or hole of an orthographic view.'); return; }
-    if (!P.base) { P.base = entRef(ent); P.view = ent.view; UI.setStatus(name + ': base picked; now click the features to dimension.'); return; }
+  // (rfRL) what an Ordinate / Baseline pick measures to, as SolidWorks takes any edge or vertex of the view:
+  //   a straight edge square to the measuring direction: the edge (as before);
+  //   any other straight edge (slanted, or along the direction): its end nearer the click, a vertex that stays the
+  //     end of that edge when the part changes ({ p, of: { a, b } });
+  //   a circle or an arc: its centre; with Shift its silhouette on the side clicked (SolidWorks: Shift+click takes the
+  //     arc's nearest tangent point, the arc condition Min / Max), when that tangent point is on the arc.
+  // dir 'h' measures along the view's u, 'v' along v.
+  function chainRef(ent, p, dir, shift) {
+    var w = sheetView(ent.view), ax = dir === 'v' ? 1 : 0, m = w ? w.fromSheet(p) : null;
+    if (ent.la) {
+      var a = ent.la, b = ent.lb, L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (L > 1e-12 && Math.abs(b[ax] - a[ax]) <= L * 1e-9) return { a: a.slice(), b: b.slice() };
+      var da = m ? Math.hypot(m[0] - a[0], m[1] - a[1]) : 0, db = m ? Math.hypot(m[0] - b[0], m[1] - b[1]) : 1;
+      return { p: (da <= db ? a : b).slice(), of: { a: a.slice(), b: b.slice() } };
+    }
+    var cr = ent.circle ? ent.mc : ent.ma, ref = { c: cr.c.slice(), r: cr.r };
+    if (!ent.circle) ref.arcEnd = [cr.a0, cr.a1];   // (an arc is found again among the arcs, a circle among the circles)
+    if (!m) return ref;
+    var sgn = m[ax] >= cr.c[ax] ? 1 : -1, sil = ax ? [0, sgn] : [sgn, 0];
+    if (ent.circle) { if (shift) ref.sil = sil; return ref; }
+    var ang = Math.atan2(sil[1], sil[0]) * 180 / Math.PI, on = false;
+    for (var j = -2; j <= 2; j++) if (ang + 360 * j >= cr.a0 - 1e-6 && ang + 360 * j <= cr.a1 + 1e-6) on = true;
+    if (on && shift) ref.sil = sil;
+    return ref;
+  }
+  function chainRefName(ref) { return ref.sil ? 'silhouette' : ref.c ? 'centre' : ref.of ? 'vertex' : 'edge'; }
+  function chainDimClick(p, e) {
+    var ent = entityAt(p), P = D.pending, shift = !!(e && e.shiftKey), name = P.fixed ? (P.fixed === 'h' ? 'Horizontal Ordinate' : 'Vertical Ordinate') : P.kind === 'ordinate' ? 'Ordinate' : 'Baseline';
+    if (!ent) { UI.setStatus(name + ': click an edge, a vertex, a hole or an arc of an orthographic view.'); return; }
+    // (rfRL) the base is read when the first feature is picked: the direction can still change until then
+    if (!P.base) { P.basePick = { ent: ent, p: p.slice(), shift: shift }; P.base = chainRef(ent, p, P.dir, shift); P.view = ent.view; UI.setStatus(name + ': base picked (' + chainRefName(P.base) + '); now click the edges, vertices and holes to dimension (Shift+click a circle or arc: its silhouette).'); return; }
     if (ent.view !== P.view) { UI.setStatus(name + ': stay in the view of the base.'); return; }
-    var ref = entRef(ent);
+    var ref = chainRef(ent, p, P.dir, shift);
     if (!P.dim) {
       var d;
+      if (P.basePick) P.base = chainRef(P.basePick.ent, P.basePick.p, P.dir, P.basePick.shift);
       edit(function (dc) { d = (P.kind === 'ordinate' ? Drawing.addOrdinate : Drawing.addBaseline)(dc, P.view, { dir: P.dir, base: P.base, refs: [ref] }); });
       P.dim = { view: P.view, index: Drawing.findView(doc(), P.view).dims.length - 1 };
     } else {
@@ -3013,7 +3260,12 @@
       if (ent.mc) q = ent.mc.c; else if (ent.ma) q = ent.ma.c; else if (ent.la) q = [(ent.la[0] + ent.lb[0]) / 2, (ent.la[1] + ent.lb[1]) / 2];
     }
     if (!q) { UI.setStatus('Broken-out Section: click an edge or a circle in another view (square to this one) for the depth.'); return; }
-    boApply(P, Object.assign(boSpec(P), { depthRef: { view: ent.view, p: q } }));
+    // (rfRL) a reference on the front of the part (or before it) would cut nothing, and was stored all the same: say
+    // so and wait for another one
+    var dref = { view: ent.view, p: q }, deep = null;
+    try { deep = Drawing.brokenOutDepth(doc(), mesh(), P.view, { depthRef: dref }); } catch (err) { UI.toast(err.message); UI.setStatus('Broken-out Section: ' + err.message + '. Click an edge or a circle in a view square to this one.'); return; }
+    if (!(deep > 1e-9)) { UI.toast('Broken-out Section: that edge is on the front of the part, so nothing would be cut. Click an edge or a circle further back.'); UI.setStatus('Broken-out Section: the depth reference is on the front of the part; click an edge or a circle further back.'); return; }
+    boApply(P, Object.assign(boSpec(P), { depthRef: dref }));
   }
   function boApply(P, spec) {
     var id = P.view, pm = P.pm;
@@ -3149,12 +3401,13 @@
   RF_TOOLS.rmsec = rmsecClick;   // (rfCX) Removed Section
   RF_TOOLS.chaindim = chainLinearClick;   // (rfMZ) Chain Dimension
   RF_TOOLS.reattach = reattachClick;   // (rfMZ) Reattach a dangling dimension
+  RF_TOOLS.alignview = alignViewClick; RF_TOOLS.predef = predefClick;   // (rfRL) Alignment ▸ Align …, Predefined View
   document.addEventListener('mousedown', function (e) {
     if (e.button !== 0 || !D.active || !D.sheet || !RF_TOOLS[D.tool] || !D.pending || !D.host || !D.host.contains(e.target)) return;
     if (D.inline && D.inline.box.contains(e.target)) return;
     e.preventDefault(); e.stopPropagation();
     settle();
-    RF_TOOLS[D.tool](DW.toPaper(e));
+    RF_TOOLS[D.tool](DW.toPaper(e), e);
   }, true);
   // an object property that drawing-ui-panels.js assigns later: each value assigned is passed through fix first
   function onAssign(obj, key, fix) {

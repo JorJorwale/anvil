@@ -434,9 +434,8 @@
     }
     if (p.k === 'line') return segHits(p.a, p.b);
     if (p.k === 'text') {
-      if (p.rot) return false;
-      var w = _.textWidth(p.text, p.h), x0 = p.anchor === 'middle' ? p.p[0] - w / 2 : p.anchor === 'end' ? p.p[0] - w : p.p[0];
-      return !(x0 > R[2] || x0 + w < R[0] || p.p[1] > R[3] || p.p[1] + p.h < R[1]);
+      var tr = D.textRect(p);   // (rfRL: a turned text counts too; it was never seen here)
+      return !(tr.x0 > R[2] || tr.x1 < R[0] || tr.y0 > R[3] || tr.y1 < R[1]);
     }
     if (p.k === 'fill') { for (var i = 0; i < p.pts.length; i++) if (segHits(p.pts[i], p.pts[(i + 1) % p.pts.length])) return true; return false; }
     if (p.k === 'region') {   // (rfAG) a solid fill: an edge crosses the box, or the box lies inside it
@@ -658,6 +657,31 @@
     return Math.abs((B[0] - A[0]) * t[0] + (B[1] - A[1]) * t[1]);
   }
   _.dimAxis = dimAxis; _.dimSpan = dimSpan;
+  // (rfRL) what a lost circle or arc must not be found as. q: { c, r, peers, nr }, list: the circles / arcs of its kind now
+  // arcsApart(a, b): two arcs [a0, a1] (degrees) with no angle in common: a slot's two ends, two corners' fillets. One is
+  //   never the other moved, however near it stands
+  function arcsApart(a, b) {
+    var a1 = a[1] > a[0] ? a[1] : a[1] + 360, b1 = b[1] > b[0] ? b[1] : b[1] + 360;
+    for (var k = -720; k <= 720; k += 360) if (Math.min(a1, b1 + k) - Math.max(a[0], b[0] + k) > 1) return false;
+    return true;
+  }
+  function near(p, c, tol) { return Math.hypot(p[0] - c.c[0], p[1] - c.c[1]) <= tol; }
+  // rowMoved: c stands where another one stood (a peer). It is q only when the whole row moved along: each of the others
+  //   has one at the same step from its old place. Else c is that other one, still there
+  function rowMoved(q, c, list, tol) {
+    var dx = c.c[0] - q.c[0], dy = c.c[1] - q.c[1];
+    return (q.peers || []).every(function (p) { return list.some(function (o) { return near([p[0] + dx, p[1] + dy], o, tol); }); });
+  }
+  // movedFar: beyond the reach of a nearest search: the only one `same` accepts that stands at no other's old place, while
+  //   the others stand where they were (or none of them could be taken for it). -> it, or null (dangling)
+  function movedFar(q, list, same, tol) {
+    var peers = q.peers || [], at = function (c) { return peers.some(function (p) { return near(p, c, tol); }); };
+    var like = list.filter(same), fresh = like.filter(function (c) { return !at(c); });
+    if (!fresh.length || !fresh.every(function (c) { return near(fresh[0].c, c, tol); })) return null;
+    if (fresh.length < like.length && !peers.every(function (p) { return list.some(function (o) { return near(p, o, tol); }); })) return null;
+    return fresh[0];
+  }
+  _.arcsApart = arcsApart; _.rowMoved = rowMoved; _.movedFar = movedFar;
   function reattachDim(d, pr) {
     var b = pr.bounds, size = Math.max(1e-9, Math.hypot(b.umax - b.umin, b.vmax - b.vmin)), tol = size * 1e-6, reach = size * 0.25;
     var best = null, bs = Infinity;
@@ -689,11 +713,20 @@
       // the place of a neighbour that stayed
       var list = (d.kind === 'dia' ? pr.circlesAll : pr.arcsAll) || [], nNow = d.nr != null ? sameSize(list, d.r) : 0;
       var peer = function (c) { return (d.peers || []).some(function (q) { return Math.hypot(q[0] - c.c[0], q[1] - c.c[1]) <= tol; }); };
+      // (rfRL) an arc of the same size at other angles (a slot's other end) is another arc, also one that came to stand
+      // exactly here; only when no arc of the size has its angles is the one standing here kept (a crop cut it elsewhere)
+      var ang = d.kind === 'rad' && typeof d.a0 === 'number' && typeof d.a1 === 'number' && d.a1 > d.a0 ? [d.a0, d.a1] : null;
+      var apart = function (c) { return !!ang && arcsApart(ang, [c.a0, c.a1]); };
+      var own = !!ang && list.some(function (c) { return Math.abs(c.r - d.r) <= tol && !apart(c); });
       list.forEach(function (c) {
-        var dc = Math.hypot(c.c[0] - d.c[0], c.c[1] - d.c[1]), dr = Math.abs(c.r - d.r);
-        var s = dc <= tol ? (dr <= tol ? 0 : 1 + Math.min(dr / size, 0.9)) : (dr <= tol && dc <= reach && !(d.nr != null && nNow < d.nr) ? 2 + dc / reach + (peer(c) ? 1 : 0) : Infinity);
+        var dc = Math.hypot(c.c[0] - d.c[0], c.c[1] - d.c[1]), dr = Math.abs(c.r - d.r), pe = false;
+        if (dc > tol && (dr > tol || dc > reach || (d.nr != null && nNow < d.nr))) return;
+        if (apart(c) && (dc > tol || dr > tol || own)) return;
+        if (dc > tol && (pe = peer(c)) && !rowMoved(d, c, list, tol)) return;
+        var s = dc <= tol ? (dr <= tol ? 0 : 1 + Math.min(dr / size, 0.9)) : 2 + dc / reach + (pe ? 1 : 0);
         if (s < bs) { bs = s; best = c; }
       });
+      if (!best && d.nr != null && d.nr <= 25 && nNow >= d.nr) best = movedFar(d, list, function (c) { return Math.abs(c.r - d.r) <= tol && !apart(c); }, tol);
       if (!best) { d.dangling = true; return false; }
       d.c = best.c.slice(); d.r = best.r; d.value = (d.kind === 'dia' ? 2 : 1) * best.r; delete d.dangling;
       if (d.kind === 'rad') { d.a0 = best.a0; d.a1 = best.a1; }
@@ -1235,9 +1268,11 @@
   // the cutting line of a typed section on its parent pw: thin chain legs with thick corners, an arrow at each end that
   // cuts (pointing along the line of sight) and the letter (drawing-render.js draws no straight line for a section
   // with a type, rfV)
-  function sectionPathLine(sheet, w, pw, k) {
-    var v = w.view, sc = v.section, L = pw.layer, ts = pw.toSheet, X = secAxes({ u: [1, 0, 0], v: [0, 1, 0], e: [0, 0, 1] }, sc);
-    var ext = 5 * k, shaft = 8 * k, lh = 5 * k, ar = 3 * k, aw = 0.9 * k, box = pw.box, CAP = _.CAP_EM || 1;
+  // (rfRL) cutPathOf(sc, pw, k) -> { pts, arrows }: the line's corners on the sheet (also the preview of a dragged
+  // piece: Drawing.sectionCutPath)
+  function cutPathOf(sc, pw, k) {
+    var ts = pw.toSheet, X = secAxes({ u: [1, 0, 0], v: [0, 1, 0], e: [0, 0, 1] }, sc);
+    var ext = 5 * k, box = pw.box;
     function sdir(m0, d) { var a = ts(m0), b = ts([m0[0] + d[0], m0[1] + d[1]]), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; }
     function out(p, d) {   // from sheet point p along unit d to just past the parent's box
       var t = Infinity;
@@ -1264,6 +1299,11 @@
       var G = alignedLegs(sc), Cs2 = ts(G.C), q1 = sdir(G.C, G.n1), q2 = sdir(G.C, G.n2), e1 = out(Cs2, sdir(G.C, G.d1)), e2 = out(Cs2, sdir(G.C, G.d2));
       pts = [e1, Cs2, e2]; arrows.push({ at: e1, dv: [-q1[0], -q1[1]] }, { at: e2, dv: [-q2[0], -q2[1]] });
     }
+    return { pts: pts, arrows: arrows };
+  }
+  D.sectionCutPath = function (sc, pw, k) { return sc && sc.type ? cutPathOf(sc, pw, k) : null; };
+  function sectionPathLine(sheet, w, pw, k) {
+    var v = w.view, L = pw.layer, shaft = 8 * k, lh = 5 * k, ar = 3 * k, aw = 0.9 * k, CAP = _.CAP_EM || 1, G0 = cutPathOf(v.section, pw, k), pts = G0.pts, arrows = G0.arrows;
     for (var i = 1; i < pts.length; i++) if (Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) > 1e-9) sheet.prims.push({ k: 'line', a: pts[i - 1], b: pts[i], layer: L, style: 'chain', cutLine: v.id });
     // (thick at the changes of direction, as ASME Y14.2 draws a cutting plane line's corners)
     for (var j = 1; j < pts.length - 1; j++) [pts[j - 1], pts[j + 1]].forEach(function (o) {
@@ -1673,7 +1713,7 @@
     bands.forEach(function (b) {
       var R = Math.max(0, b.hi - b.lo - b.gap);
       kin.push(b.lo, b.hi); kout.push(b.lo + acc, b.lo + acc + (b.hi - b.lo - R));
-      out.push({ lo: b.lo, hi: b.hi, olo: b.lo + acc, ohi: b.lo + acc + (b.hi - b.lo - R) });
+      out.push({ lo: b.lo, hi: b.hi, olo: b.lo + acc, ohi: b.lo + acc + (b.hi - b.lo - R), ix: b.ix, loEnd: b.loEnd });
       acc -= R;
     });
     function pw(x, A, B) {
@@ -1691,9 +1731,11 @@
   function applyBreaks(sheet, w, k) {
     var v = w.view, ts = w.toSheet, fs = w.fromSheet;
     var vb = [], hb = [];
-    v.breaks.forEach(function (b) {
-      if (b.dir === 'horizontal') { var y0 = ts([0, b.a])[1], y1 = ts([0, b.b])[1]; hb.push({ lo: Math.min(y0, y1), hi: Math.max(y0, y1), gap: b.gap, style: b.style }); }
-      else { var x0 = ts([b.a, 0])[0], x1 = ts([b.b, 0])[0]; vb.push({ lo: Math.min(x0, x1), hi: Math.max(x0, x1), gap: b.gap, style: b.style }); }
+    // (rfRL) ix: the break's place in view.breaks, loEnd: which of its lines ('a' | 'b') is the band's lower edge on the
+    // sheet (a view turned half round has them swapped): a dragged break line finds its record (Drawing.moveBreakLine)
+    v.breaks.forEach(function (b, bi) {
+      if (b.dir === 'horizontal') { var y0 = ts([0, b.a])[1], y1 = ts([0, b.b])[1]; hb.push({ lo: Math.min(y0, y1), hi: Math.max(y0, y1), gap: b.gap, style: b.style, ix: bi, loEnd: y0 <= y1 ? 'a' : 'b' }); }
+      else { var x0 = ts([b.a, 0])[0], x1 = ts([b.b, 0])[0]; vb.push({ lo: Math.min(x0, x1), hi: Math.max(x0, x1), gap: b.gap, style: b.style, ix: bi, loEnd: x0 <= x1 ? 'a' : 'b' }); }
     });
     vb.sort(function (p, q) { return p.lo - q.lo; }); hb.sort(function (p, q) { return p.lo - q.lo; });
     var MX = bandMap(vb), MY = bandMap(hb);
@@ -2391,6 +2433,91 @@
     return v;
   }
   D.moveSectionLine = moveSectionLine; D.moveDetailCircle = moveDetailCircle;
+  // (rfRL, 2026-12-22) more of what SolidWorks drags on the sheet; the views follow.
+  // moveBreakLine(doc, viewId, i, end, at): one line of break i ('a' the lower, 'b' the upper, along u for vertical
+  // lines / v for horizontal ones) to `at`: the kept length on that side changes, the other line and the gap stay. The
+  // two lines of a break cannot meet or cross, nor run into another break of the same direction, nor (proj given: the
+  // view's projection) leave the part: nothing would be kept beyond the break.
+  // breakLineLimits(proj, dir) -> [lo, hi]: where the view's geometry starts and ends along the break's axis
+  function breakLineLimits(pr, dir) {
+    var b = pr && pr.bounds, l = b ? (dir === 'horizontal' ? [b.vmin, b.vmax] : [b.umin, b.umax]) : null;
+    return l && isFinite(l[0]) && isFinite(l[1]) && l[1] - l[0] > 1e-9 ? l : null;
+  }
+  function moveBreakLine(doc, viewId, i, end, at, proj) {
+    var v = findV(doc, viewId), b = v && v.breaks && v.breaks[i];
+    if (!b) throw new Error('No break ' + i + ' on view ' + viewId);
+    if (end !== 'a' && end !== 'b') throw new Error('moveBreakLine: which line, \'a\' or \'b\'');
+    at = +at;
+    if (!isFinite(at)) throw new Error('moveBreakLine: the line\'s place must be a number');
+    var a = end === 'a' ? at : b.a, bb = end === 'b' ? at : b.b;
+    if (bb - a < 1e-9) throw new Error('The two lines of a break cannot meet or cross');
+    var ext = breakLineLimits(proj, b.dir);
+    if (ext && (end === 'a' ? at <= ext[0] : at >= ext[1])) throw new Error('A break line cannot be dragged past the end of the part (' + D.fmtDim(end === 'a' ? ext[0] : ext[1], doc.units) + ')');
+    v.breaks.forEach(function (o, j) { if (j !== i && o.dir === b.dir && !(o.b < a || o.a > bb)) throw new Error('A break line cannot be dragged into another break'); });
+    b.a = a; b.b = bb;
+    return v;
+  }
+  // resizeDetail(doc, id, r): the detail circle's radius to r (model units of the parent); a profile (rectangle or
+  // sketched) is scaled about its centre so that its half width is r
+  function resizeDetail(doc, id, r) {
+    var v = findV(doc, id);
+    if (!v || v.kind !== 'detail' || !v.detail) throw new Error('No detail view ' + id);
+    r = +r;
+    if (!isFinite(r) || r <= 1e-9) throw new Error('A detail circle needs a radius above zero');
+    var dt = v.detail, f = dt.r > 1e-12 ? r / dt.r : 1, c = dt.c;
+    function sc(q) { return [c[0] + (q[0] - c[0]) * f, c[1] + (q[1] - c[1]) * f]; }
+    dt.r = r;
+    if (dt.a) dt.a = sc(dt.a);
+    if (dt.b) dt.b = sc(dt.b);
+    if (dt.pts) dt.pts = dt.pts.map(sc);
+    return v;
+  }
+  // sectionLineParts(v) -> what each straight piece of the cutting line is, in the order the line is drawn on the
+  // parent (drawing-views.js sectionPathLine's points; a full or partial section has one piece):
+  //   { key: 'at', step } a leg that cuts: dragged across, it moves (step n of an offset line: its own leg only)
+  //   { key: 'c' } a half section's return leg: dragged along the line, the centre moves
+  //   { key: 't', jog } an offset line's step between two legs: dragged along the line
+  //   { key: 'angle' } an aligned section's second leg: it turns about the centre to pass through the pointer
+  function sectionLineParts(v) {
+    var sc = v && v.kind === 'section' && v.section;
+    if (!sc) return [];
+    if (sc.type === 'half') return [{ key: 'at', step: 0 }, { key: 'c' }];
+    if (sc.type === 'aligned') return [{ key: 'at', step: 0 }, { key: 'angle' }];
+    if (sc.type === 'offset') {
+      var out = [], n = (sc.jogs || []).length;
+      for (var i = 0; i <= n; i++) { out.push({ key: 'at', step: i }); if (i < n) out.push({ key: 't', jog: i }); }
+      return out;
+    }
+    return [{ key: 'at', step: 0 }];
+  }
+  // dragSectionLine(doc, mesh, id, part, m): piece `part` (index into sectionLineParts) of the section's cutting line
+  // to the point m (parent frame, model units). Only what that piece stands for changes: the other legs keep their
+  // places (moveSectionLine moves the whole line). A removed section is refused as there.
+  function dragSectionLine(doc, mesh, id, part, m) {
+    var v = findV(doc, id);
+    if (!v || v.kind !== 'section' || !v.section) throw new Error('No section view ' + id);
+    if (isRemoved(v)) throw new Error('A removed section\'s cutting line runs between its two ends: edit it from its PropertyManager');
+    var sc = v.section, P = sectionLineParts(v)[part | 0], h = sc.axis === 'h';
+    if (!P) throw new Error('The cutting line of ' + (v.name || 'the section') + ' has no piece ' + part);
+    if (!m || !isFinite(m[0]) || !isFinite(m[1])) throw new Error('dragSectionLine: the point must be two numbers');
+    var t = h ? +m[0] : +m[1], n = h ? +m[1] : +m[0], js = sc.jogs || [];
+    if (P.key === 'at') { if (P.step > 0) js[P.step - 1].at = n; else sc.at = n; }
+    else if (P.key === 'c') sc.c = t;
+    else if (P.key === 't') {
+      var lo = P.jog > 0 ? js[P.jog - 1].t : -Infinity, hi = P.jog + 1 < js.length ? js[P.jog + 1].t : Infinity;
+      if (!(t > lo + 1e-9 && t < hi - 1e-9)) throw new Error('A step of an offset cutting line cannot pass the next one');
+      js[P.jog].t = t;
+    } else {
+      var C = h ? [sc.c, sc.at] : [sc.at, sc.c], dx = m[0] - C[0], dy = m[1] - C[1];
+      if (Math.hypot(dx, dy) < 1e-9) throw new Error('The second leg of an aligned section needs a point away from its centre');
+      var ang = Math.atan2(dy, dx) * 180 / Math.PI, G = alignedLegs({ axis: sc.axis, sign: sc.sign, at: sc.at, c: sc.c, side: sc.side, angle: ang });
+      if (Math.abs(G.d1[0] * G.d2[1] - G.d1[1] * G.d2[0]) < 1e-6) throw new Error('The second leg of an aligned section must be at an angle to the first');
+      sc.angle = ang;
+    }
+    if (sc.scaleWithModel) sectionRel(doc, mesh, v);
+    return v;
+  }
+  D.moveBreakLine = moveBreakLine; D.breakLineLimits = breakLineLimits; D.resizeDetail = resizeDetail; D.sectionLineParts = sectionLineParts; D.dragSectionLine = dragSectionLine;
   // (rfCQ) the view label, as SolidWorks shows it: section, detail and auxiliary views are labelled by default (SECTION
   // A-A, DETAIL B / SCALE 2 : 1, VIEW C-C); model, projected, relative and flat-pattern views are not, unless the view's
   // Display label is on (view.showLabel: stored only when it differs from the default). viewLabelShown(v) -> boolean
@@ -2534,6 +2661,15 @@
     var G = boRefFrame(doc, v, b.depthRef), q = b.depthRef.p[0] * V.dot(G.u, F.e) + b.depthRef.p[1] * V.dot(G.v, F.e);
     return front - q;
   }
+  // (rfRL) brokenOutDepth(doc, mesh, viewId, spec) -> how deep the cut of spec ({ depth } | { depthRef }) goes below
+  // the part's front in that view (model units). A depth reference on the front face itself, or in front of it, gives
+  // zero or less: nothing would be removed (the mouse flow asks for another reference instead of storing such a cut).
+  function brokenOutDepth(doc, mesh, viewId, spec) {
+    var v = boView(doc, viewId), F = D.viewFrame(doc, v), Pp = mesh.positions64 || mesh.positions, front = -Infinity;
+    for (var i = 0; i < Pp.length; i += 3) { var x = Pp[i] * F.e[0] + Pp[i + 1] * F.e[1] + Pp[i + 2] * F.e[2]; if (x > front) front = x; }
+    return boDepth(doc, v, F, spec && spec.depthRef ? { depthRef: spec.depthRef } : { depth: +(spec && spec.depth) }, front);
+  }
+  D.brokenOutDepth = brokenOutDepth;
   // a prism along F.e over the polygon P (frame coordinates), from w0 to w1 along e, as CSG
   function prismSolid(F, P, w0, w1) {
     function pt(q, w) { return new CSG.Vector(F.u[0] * q[0] + F.v[0] * q[1] + F.e[0] * w, F.u[1] * q[0] + F.v[1] * q[1] + F.e[1] * w, F.u[2] * q[0] + F.v[2] * q[1] + F.e[2] * w); }
@@ -4053,7 +4189,7 @@
       else if (e.t === 'point') { var pr = 0.6 * k, pts = []; for (var j = 0; j < 12; j++) pts.push([e.p[0] + pr * Math.cos(j * Math.PI / 6), e.p[1] + pr * Math.sin(j * Math.PI / 6)]); P({ k: 'fill', pts: pts, style: 'thin' }); }
       else if (e.t === 'text') {   // (rfPM: a turned text's next lines step square to it)
         var tr = (+e.rot || 0) * Math.PI / 180, dx = Math.sin(tr), dy = -Math.cos(tr);
-        linked(e.text).split(/\r?\n/).forEach(function (s, li) { if (s) P({ k: 'text', p: [e.p[0] + dx * li * e.h * 1.5, e.p[1] + dy * li * e.h * 1.5], h: e.h * CAP, text: s, anchor: 'start', rot: e.rot || 0, style: 'thin' }); });
+        linked(e.text).split(/\r?\n/).forEach(function (s, li) { if (s) P({ k: 'text', tl: li, p: [e.p[0] + dx * li * e.h * 1.5, e.p[1] + dy * li * e.h * 1.5], h: e.h * CAP, text: s, anchor: 'start', rot: e.rot || 0, style: 'thin' }); });
       }
     }
     var defs = {};

@@ -68,14 +68,23 @@
       assert(slanted.length >= 2, 'jog leaders: ' + slanted.length);
     });
 
-    test('rfNS: a 24 x 48 panel flat with 600 holes at 1:8: the 30 jogged ordinate values across no longer run into the values up the side (the second set steps out); 0 clashes', function () {
+    test('rfNS: a 24 x 48 panel flat with 600 holes at 1:8: the 30 jogged ordinate values across and the values up the side keep clear of each other; 0 clashes', function () {
       var q = rfNSFlat(rfNSPanel(30, 20), [1, 8]), res = rfNSAuto(q, 'ordinate');
       assert(res.n === 60, 'sixty stations ' + JSON.stringify(res));
       var c = rfNSClashes(q);
       assert(!c.length, c.slice(0, 6).join('; '));
       var V = q.sheet.dims.filter(function (d) { return d.view === q.view.id && d.dir === 'v'; })[0];
-      assert(V && V.outerNow > 0, 'the side set stepped out: ' + (V && V.outerNow));
-      return 'stepped out ' + V.outerNow + ' mm';
+      // (rfRL, 2026-12-22) This test asked for the side set to step out (V.outerNow > 0). That step answered a clash that
+      // was not on the paper: Drawing.textRect centred a value written up the sheet on its start point, so the values
+      // across seemed to reach half a text length down into the side column, here and in rfNSClashes above. With the
+      // box where the text is drawn the two sets are a quarter inch apart on their first lines, so nothing steps out;
+      // the step-out itself (drawing-render.js placeDim) is unchanged and still answers a real meeting.
+      var H = q.sheet.dims.filter(function (d) { return d.view === q.view.id && d.kind === 'ordinate' && d.dir !== 'v'; })[0], hi = q.sheet.dims.indexOf(H), vi = q.sheet.dims.indexOf(V), gap = Infinity;
+      var tr = rfNSTexts(q), across = tr.filter(function (t) { return t.p.dimIx === hi; }), side = tr.filter(function (t) { return t.p.dimIx === vi; });
+      assert(across.length >= 30 && side.length >= 20, 'both sets printed: ' + across.length + ' / ' + side.length);
+      across.forEach(function (a) { side.forEach(function (b) { gap = Math.min(gap, Math.max(Math.max(a.r.x0 - b.r.x1, b.r.x0 - a.r.x1), Math.max(a.r.y0 - b.r.y1, b.r.y0 - a.r.y1))); }); });
+      assert(V && !V.outerNow && gap > 0.1, 'the two sets are clear on their first lines: ' + gap + ' in apart, stepped ' + (V && V.outerNow));
+      return 'the sets are ' + gap.toFixed(3) + ' in apart, no step needed';
     });
 
     test('rfNS: Chain on the panel: a run of equal links too short for their values is one dimension "29X .733" / "19X 2.300", no clashes; the 6 x 4 rfJM-style blank keeps its five links', function () {

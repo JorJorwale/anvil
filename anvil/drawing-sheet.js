@@ -56,7 +56,9 @@
     if (opts.template) {
       var tpl = opts.template, o2 = Object.assign({}, opts);
       delete o2.template;
-      return applyTemplate(newDrawing(model, o2), tpl, { format: !!opts.format, scale: !!opts.scale, projection: !!opts.projection });
+      var dt = applyTemplate(newDrawing(model, o2), tpl, { format: !!opts.format, scale: !!opts.scale, projection: !!opts.projection });
+      addTemplateViews(dt, tpl);   // (rfRL) the template's predefined views, filled with this model
+      return dt;
     }
     return {
       bom: asm ? { show: opts.bom !== false, anchor: opts.bomAnchor || 'top-right' } : null, bomRows: asm ? bomRows(model).length : 0,
@@ -153,7 +155,7 @@
   // dimensions, callouts, centre marks and balloons stored on it are turned with it (their references are in the view's
   // frame), so they stay on the same geometry; a view holding any of them turns in steps of 90° only (a horizontal /
   // vertical dimension stays one). Flat-pattern, detail and section views turn with their own rules: refused.
-  var ROT_KEYS = { a: 1, b: 1, c: 1, p: 1, lead: 1, pos: 1, attach: 1, end: 1 };
+  var ROT_KEYS = { a: 1, b: 1, c: 1, p: 1, lead: 1, pos: 1, attach: 1, end: 1, sil: 1 };   // (rfRL: sil, an ordinate member's silhouette side, turns with the view)
   function setViewRotation(doc, id, deg) {
     var v = findView(doc, id);
     if (!v) throw new Error('No drawing view ' + id);
@@ -178,6 +180,8 @@
         var x = o[k];
         if (ROT_KEYS[k] && Array.isArray(x) && x.length === 2 && typeof x[0] === 'number' && typeof x[1] === 'number') o[k] = R(x);
         else if (k === 'a0' || k === 'a1') { if (typeof x === 'number') o[k] = x + by; }
+        else if (k === 'arcEnd' && Array.isArray(x)) o[k] = x.map(function (t) { return t + by; });   // (rfRL) an ordinate member's arc: its angles
+        else if (k === 'peers' && Array.isArray(x)) o[k] = x.map(R);   // (rfRL) and where the others of its size are
         else if (Array.isArray(x)) x.forEach(function (y) { walk(y, false); });
         else if (x && typeof x === 'object' && k !== 'tol' && k !== 'slot') walk(x, false);
       });
@@ -1079,6 +1083,7 @@
     var v = findView(doc, id);
     if (!v) return;
     if (v.parent != null && findView(doc, v.parent)) { if (v.align === 'x') x = v.x; else if (v.align === 'y') y = v.y; }
+    if (v.alignTo && findView(doc, v.alignTo.view)) { if (v.alignTo.dir === 'v') x = v.x; else y = v.y; }   // (rfRL) aligned with another view: it slides along that line only
     var dx = x - v.x, dy = y - v.y;
     v.x = x; v.y = y;
     shiftAligned(doc, v.id, dx, dy, 0);
@@ -1105,8 +1110,11 @@
     return v;
   }
   function setViewAlignment(doc, id, on) {
-    var v = findView(doc, id);
-    if (!canAlign(doc, v)) throw new Error('Only a view projected or cut from another view has an alignment');
+    var v = findView(doc, id), had = !!(v && v.alignTo);
+    // (rfRL) an alignment with another view (Align Horizontal / Vertical by Origin / Center) goes either way; a view
+    // with no parent then simply moves freely again
+    if (had) { delete v.alignTo; doc.layout = 'manual'; }
+    if (!canAlign(doc, v)) { if (had) { delete v.alignWas; return v; } throw new Error('Only a view projected or cut from another view, or aligned with one, has an alignment'); }
     if (!on) { if (v.align) v.alignWas = v.align; v.align = null; doc.layout = 'manual'; return v; }
     var par = findView(doc, v.parent), ax = v.align || v.alignWas || (Math.abs(v.x - par.x) <= Math.abs(v.y - par.y) ? 'x' : 'y');
     var x0 = v.x, y0 = v.y;
@@ -1132,7 +1140,8 @@
     var dep = viewDependents(doc, id, opts && opts.dependents), gone = {};
     dep.views.forEach(function (q) { gone[q] = 1; });
     doc.views = doc.views.filter(function (v) { return !gone[v.id]; });
-    doc.views.forEach(function (v) { if (gone[v.parent]) { v.parent = null; v.align = null; } });
+    doc.views.forEach(function (v) { if (gone[v.parent]) { v.parent = null; v.align = null; } if (v.alignTo && gone[v.alignTo.view]) delete v.alignTo; });   // (rfRL: nor aligned with a view that is gone)
+    if (doc.viewFocus != null && gone[doc.viewFocus]) delete doc.viewFocus;
     if (opts && opts.dependents) ['notes', 'symbols', 'holeTables'].forEach(function (k) {
       if (doc[k] && doc[k].some(function (a) { return a && gone[a.view]; })) doc[k] = doc[k].filter(function (a) { return !(a && gone[a.view]); });
     });
@@ -2649,7 +2658,7 @@
   // the sheets (doc.nextView, doc.nextAnnot); the revisions, title block texts, properties and options are the drawing's.
   // (rfCQ) and the Revision Table: a drawing saved before rfCQ kept one doc.revisions, which is the active sheet's now,
   // so the table stays on the sheet that was active when it was saved (sheet 1 in a one-sheet drawing)
-  var SHEET_KEYS = ['sheet', 'views', 'notes', 'symbols', 'bom', 'bomRows', 'layout', 'tables', 'holeTables', 'revisions'];   // (rfAE: general tables per sheet; rfAN: hole tables)
+  var SHEET_KEYS = ['sheet', 'views', 'notes', 'symbols', 'bom', 'bomRows', 'layout', 'tables', 'holeTables', 'revisions', 'viewFocus'];   // (rfRL: Lock View Focus is the sheet's)   // (rfAE: general tables per sheet; rfAN: hole tables)
   function sheetCount(doc) { return doc.sheets && doc.sheets.length ? doc.sheets.length : 1; }
   function sheetsOf(doc) {
     if (!doc.sheets || !doc.sheets.length) { doc.sheets = [null]; doc.activeSheet = 0; }
@@ -2760,6 +2769,9 @@
     var vs = take((doc.views || []).map(function (x) { return { view: x.id, x: x }; }));
     doc.views = vs.keep.map(function (o) { return o.x; });
     var moved = vs.out.map(function (o) { return o.x; });
+    // (rfRL) an alignment does not reach across sheets, and the focus stays with the sheet it was locked on
+    [doc.views, moved].forEach(function (l) { l.forEach(function (x) { if (x.alignTo && !l.some(function (q) { return q.id === x.alignTo.view; })) delete x.alignTo; }); });
+    if (doc.viewFocus != null && ids.indexOf(doc.viewFocus) >= 0) delete doc.viewFocus;
     // keep the paper place; a smaller sheet pulls the family in by one shift (its views stay aligned)
     if (S0 && S1 && moved.length) {
       var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -2883,6 +2895,8 @@
     t.sheet = { format: doc.sheet.format, projection: doc.sheet.projection || 'third', scale: (doc.sheet.scale || [1, 1]).slice(), autoScale: doc.sheet.autoScale !== false };
     t.units = doc.units || null;
     t.options = clone(doc.options || {});
+    var pv = templateViews(doc);   // (rfRL) Predefined Views
+    if (pv.length) t.predefined = pv;
     return t;
   }
   // checkTemplate(t) -> t when it is a sheet format or drawing template (throws otherwise)
@@ -3047,6 +3061,140 @@
   D.todayISO = todayISO; D.REV_COLS = REV_COLS; D.revLetter = revLetter; D.nextRev = nextRev; D.latestRev = latestRev; D.insertRevisionTable = insertRevisionTable; D.addRevision = addRevision;
   D.revRow = revRow; D.editRevision = editRevision; D.deleteRevision = deleteRevision; D.deleteRevisionTable = deleteRevisionTable; D.revBox = revBox; D.revRowAt = revRowAt;
   _.REV_TEXT = REV_TEXT;
+  // ------------------------------------------------------------------ (rfRL, 2026-12-22) view commands SolidWorks has
+  // Alignment ▸ Align Horizontal / Vertical by Origin / by Center (right-click a view, then click the view to align
+  // with): view.alignTo = { view (the reference's id), dir: 'h' | 'v', by: 'origin' | 'center' }. Horizontal: the two
+  // views sit on one horizontal line (the same sheet y), vertical: one above the other (the same sheet x); by Origin
+  // the model origins line up, by Center the middles of the views. The place across the alignment is worked out at
+  // every compute (resolveViewAlign: the origin's place needs the view's content), so the view follows its reference
+  // when that moves and when the part changes; a drag slides it along the alignment only (moveOneView). It replaces
+  // the alignment with the parent (kept in alignWas: Default Alignment brings that back); Break Alignment frees it.
+  function alignViewTo(doc, id, refId, dir, by) {
+    var v = findView(doc, id), r = findView(doc, refId);
+    if (!v) throw new Error('No drawing view ' + id);
+    if (!r || r.id === v.id) throw new Error('Align: click another view to align ' + (v.name || 'the view') + ' with');
+    // a ring of alignments has no answer (the reference lined up with this view, directly or through its parent)
+    for (var q = r, n = 0; q && n < 60; n++) {
+      if (q.id === v.id) throw new Error((r.name || 'That view') + ' is aligned with ' + (v.name || 'this view') + ' already: break that alignment first');
+      q = q.alignTo ? findView(doc, q.alignTo.view) : q.align && q.parent != null ? findView(doc, q.parent) : null;
+    }
+    if (v.align) v.alignWas = v.align;
+    v.align = null;
+    v.alignTo = { view: r.id, dir: /^v/i.test(dir || '') ? 'v' : 'h', by: /^c/i.test(by || '') ? 'center' : 'origin' };
+    doc.layout = 'manual';
+    return v;
+  }
+  // resolveViewAlign(doc, centerOf): every view with alignTo put on its reference's line (compute, before the views
+  // are placed); centerOf(view) -> [cu, cv], the view content's centre (what the view's x / y stand on)
+  function resolveViewAlign(doc, centerOf) {
+    var done = {};
+    function go(v, depth) {
+      if (done[v.id] || depth > 60) return;
+      done[v.id] = 1;
+      var a = v.alignTo, r = a && findView(doc, a.view);
+      if (!r) return;
+      if (r.alignTo) go(r, depth + 1);
+      var ax = a.dir === 'v' ? 0 : 1, want = ax ? r.y : r.x;
+      if (a.by !== 'center') { var cr = centerOf(r), cv = centerOf(v); want += cv[ax] * viewScale(doc, v) - cr[ax] * viewScale(doc, r); }
+      var d = want - (ax ? v.y : v.x);
+      if (!isFinite(d) || Math.abs(d) < 1e-12) return;
+      if (ax) v.y = want; else v.x = want;
+      shiftAligned(doc, v.id, ax ? 0 : d, ax ? d : 0, 0);
+    }
+    (doc.views || []).forEach(function (v) { if (v.alignTo) go(v, 0); });
+  }
+  _.resolveViewAlign = resolveViewAlign;
+  D.alignViewTo = alignViewTo;
+  // Lock View Focus (right-click a view): doc.viewFocus = the view's id, a per-sheet key. While it is set the sketch
+  // entities drawn on that sheet belong to that view, also outside its border (they move and scale with it); Unlock
+  // View Focus clears it. viewFocus(doc) -> the id, or null when the view is gone or hidden.
+  function setViewFocus(doc, id) {
+    if (id == null) { delete doc.viewFocus; return null; }
+    var v = findView(doc, id);
+    if (!v) throw new Error('No drawing view ' + id);
+    if (v.hidden) throw new Error((v.name || 'That view') + ' is hidden: show it before locking the focus on it');
+    doc.viewFocus = v.id;
+    return v;
+  }
+  function viewFocus(doc) { var v = doc && doc.viewFocus != null ? findView(doc, doc.viewFocus) : null; return v && !v.hidden ? v.id : null; }
+  D.setViewFocus = setViewFocus; D.viewFocus = viewFocus;
+  // Predefined View (Insert ▸ Drawing View ▸ Predefined): an empty view that knows its orientation, placed before
+  // there is anything to show in it; Insert Model fills it (it becomes a model view of that orientation, where it
+  // stands, with its scale and what was sketched in it). A drawing template keeps the predefined views of the
+  // sheet it is saved from: a drawing made from the template has them, filled with its model.
+  function addPredefinedView(doc, opts) {
+    opts = opts || {};
+    var orient = String(opts.orient || 'Front');
+    if (D.ORIENTS.indexOf(orient) < 0) throw new Error('A predefined view needs one of the standard orientations (' + D.ORIENTS.join(', ') + '), not ' + orient);
+    var v = addEmptyView(doc, { x: opts.x, y: opts.y, scale: opts.scale, name: opts.name });
+    v.predefined = { orient: orient };
+    return v;
+  }
+  function isPredefined(v) { return !!(v && v.kind === 'empty' && v.predefined && v.predefined.orient); }
+  // fillPredefinedViews(doc, ids?) -> the views filled: the predefined views of the drawing (every sheet), or only
+  // those listed, become model views
+  function fillPredefinedViews(doc, ids) {
+    var out = [];
+    function fill(list) {
+      (list || []).forEach(function (v) {
+        if (!isPredefined(v) || (ids && ids.indexOf(v.id) < 0)) return;
+        var o = v.predefined.orient;
+        delete v.kind; delete v.frame; delete v.predefined;
+        v.orient = o; v.display = ORTHO[o] ? 'hlv' : 'hlr';
+        if (!ORTHO[o]) v.dimType = 'true';
+        out.push(v);
+      });
+    }
+    fill(doc.views);
+    (doc.sheets || []).forEach(function (s) { if (s && s.views && s.views !== doc.views) fill(s.views); });
+    if (out.length) doc.layout = 'manual';
+    return out;
+  }
+  // the predefined views a template carries: [{ orient, x, y, scale, name }] of the sheet as it is saved
+  function templateViews(doc) {
+    return (doc.views || []).filter(isPredefined).map(function (v) { var o = { orient: v.predefined.orient, x: v.x, y: v.y }; if (v.scale) o.scale = v.scale.slice(); if (v.name) o.name = v.name; return o; });
+  }
+  // the name a template's view gets in the new drawing: the one it was given; an automatic one (Drawing View3) is
+  // numbered afresh, and a name another view has already is not repeated
+  function templateViewName(doc, name) {
+    var nm = name == null ? '' : String(name).trim();
+    if (!nm || /^Drawing View\s*\d+$/i.test(nm)) return null;
+    return (doc.views || []).some(function (v) { return String(v.name || '').toLowerCase() === nm.toLowerCase(); }) ? null : nm;
+  }
+  function addTemplateViews(doc, t) {
+    (t && Array.isArray(t.predefined) ? t.predefined : []).forEach(function (o) {
+      if (!o || D.ORIENTS.indexOf(o.orient) < 0 || !isFinite(+o.x) || !isFinite(+o.y)) return;
+      addPredefinedView(doc, { orient: o.orient, x: +o.x, y: +o.y, scale: Array.isArray(o.scale) ? o.scale.slice() : null, name: templateViewName(doc, o.name) });
+    });
+    return fillPredefinedViews(doc);
+  }
+  D.addPredefinedView = addPredefinedView; D.isPredefinedView = isPredefined; D.fillPredefinedViews = fillPredefinedViews;
+  // Update View / Update All Views (Edit menu, a view's right-click): the view's linework is worked out again from the
+  // model as it is now. Anvil keeps every view current by itself (a view is recomputed whenever its part changes), so
+  // this only throws away what is kept for the view on the mesh (its hidden-line projection, a section's cut, an
+  // alternate position or exploded state) and the next compute does the work again. updateViews(doc, mesh, ids | null)
+  // -> how many kept results were dropped (ids null: every view of every sheet).
+  function updateViews(doc, mesh, ids) {
+    if (!mesh) return 0;
+    var n = 0;
+    function drop(key) { if (mesh[key]) { n += typeof mesh[key] === 'object' ? Math.max(1, Object.keys(mesh[key]).length) : 1; delete mesh[key]; } }
+    if (!ids) { Object.keys(mesh).forEach(function (q) { if (q.indexOf('_drawing') === 0) drop(q); }); return n; }
+    ids.forEach(function (id) {
+      var v = findView(doc, id);
+      if (!v) throw new Error('No drawing view ' + id);
+      if (v.kind === 'empty') return;
+      var pre = frameKey(viewFrame(doc, v)) + '|', c = mesh._drawingProj;
+      if (c) Object.keys(c).forEach(function (q) { if (q.indexOf(pre) === 0) { delete c[q]; n++; } });
+      // a cut (section, removed section, broken-out section, a detail of one): every kept cut goes, each is cut again
+      var cutV = v, hasCut = false;
+      for (var i = 0; cutV && i < 20; i++) { if (cutV.kind === 'section' || (cutV.brokenOut && cutV.brokenOut.length)) hasCut = true; cutV = cutV.parent != null && (cutV.kind === 'detail' || cutV.kind === 'section') ? findView(doc, cutV.parent) : null; }
+      if (hasCut) drop('_drawingSections');
+      if (v.altPositions && v.altPositions.length) drop('_drawingAlt');
+      if (v.exploded !== undefined) drop('_drawingExpl');
+    });
+    return n;
+  }
+  D.updateViews = updateViews;
   D.SHEET_KEYS = SHEET_KEYS; D.sheetCount = sheetCount; D.sheets = sheets; D.sheetIndex = sheetIndex; D.sheetDoc = sheetDoc; D.activateSheet = activateSheet;
   D.addSheet = addSheet; D.deleteSheet = deleteSheet; D.renameSheet = renameSheet; D.moveViewToSheet = moveViewToSheet;
   D.TB_FIELDS = TB_FIELDS; D.titleText = titleText; D.titleFieldAt = titleFieldAt; D.titleBlock = titleBlock;

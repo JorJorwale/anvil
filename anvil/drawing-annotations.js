@@ -422,20 +422,86 @@
     if (x.c) {
       var rc = { kind: 'dia', c: [+x.c[0], +x.c[1]], r: +x.r || 0, value: 2 * (+x.r || 0) };
       if (x.arcEnd) rc.arcEnd = [+x.arcEnd[0], +x.arcEnd[1]];   // (rfPD) a slot's end arc: its centre, found again among the arcs
+      // (rfRL) sil [sx, sy] (a unit vector along the measuring direction): the circle's or arc's silhouette on that side
+      // (its tangent point c + r·sil), not its centre: SolidWorks' arc condition Min / Max of an ordinate dimension
+      if (x.sil && isFinite(+x.sil[0]) && isFinite(+x.sil[1]) && Math.hypot(+x.sil[0], +x.sil[1]) > 1e-9) { var sl = Math.hypot(+x.sil[0], +x.sil[1]); rc.sil = [+x.sil[0] / sl, +x.sil[1] / sl]; }
       return rc;
     }
-    if (x.p && !x.a) { var po = { kind: 'pt', p: [+x.p[0], +x.p[1]] }; if (x.ext) { po.ext = x.ext; po.ax = +x.ax || 0; } return po; }   // (rfMZ) a vertex (Autodimension's overall size of a blank with no square edge)
+    if (x.p && !x.a) {
+      var po = { kind: 'pt', p: [+x.p[0], +x.p[1]] };
+      if (x.ext) { po.ext = x.ext; po.ax = +x.ax || 0; }
+      // (rfRL) of { a, b }: the edge this vertex is an end of: the edge is found again as any edge reference is and the
+      // vertex is its end on the same side, so the dimension follows when the part changes
+      if (x.of && x.of.a && x.of.b) po.of = refFrom({ a: x.of.a, b: x.of.b });
+      return po;
+    }   // (rfMZ) a vertex (Autodimension's overall size of a blank with no square edge)
     var a = [+x.a[0], +x.a[1]], b = [+x.b[0], +x.b[1]], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy);
     var out = { kind: Math.abs(dy) <= L * 1e-9 ? 'h' : Math.abs(dx) <= L * 1e-9 ? 'v' : 'aligned', a: a, b: b, value: L };
     if (x.bend != null) out.bend = x.bend;   // (rfJM) a bend line of a flat pattern view
     return out;
   }
-  // (rfPD) a slot end station (ref.arcEnd [a0, a1]): its end arc again (reattachDim on the arcs), the centre it reads
-  function reattachArcEnd(r, pr) {
-    var ra = { kind: 'rad', c: r.c, r: r.r, a0: r.arcEnd[0], a1: r.arcEnd[1] };
-    if (!reattachDim(ra, pr)) { r.dangling = true; return false; }
-    r.c = ra.c.slice(); r.r = ra.r; r.value = 2 * ra.r; r.arcEnd = [ra.a0, ra.a1]; delete r.dangling;
-    return true;
+  // (rfPD, rfRL) the circle or arc an ordinate / baseline member measures to (its centre, or ref.sil its silhouette),
+  // found again when the part changes. A whole circle goes through reattachDim; an arc (ref.arcEnd [a0, a1], degrees) is
+  // looked for among the arcs, best first:
+  //   the same centre and radius (arcs a crop or a detail clipped too; an arc that closed to a whole circle, and a
+  //     circle that something cut open or that was stored without its angles, change over);
+  //   the same centre, another radius;
+  //   the same radius moved up to a quarter of the view, first the arc that spans the same angles (a slot's right end
+  //     stays its right end), not while fewer arcs of that radius are left (its own is gone: ref.nr, as rfNL);
+  //   moved and resized at once (a slot made longer and wider): the same angles, not where another arc stood
+  //     (ref.peers), nor while fewer arcs span those angles (ref.na);
+  //   the same radius and angles further away, when it is the only one it can be (_.movedFar).
+  // Never an arc with none of its angles (a slot's other end, _.arcsApart), nor the place of another arc of its size
+  // unless the whole row moved along (_.rowMoved): both would be a wrong value drawn as attached.
+  // Else it dangles and keeps its place.
+  function sameSpan(a, sp) {
+    var d = ((a.a0 - sp[0]) % 360 + 540) % 360 - 180;
+    return Math.abs(d) <= 1 && Math.abs((a.a1 - a.a0) - (sp[1] - sp[0])) <= 1;
+  }
+  function reattachCircle(r, pr) {
+    var b = pr.bounds, size = Math.max(1e-9, Math.hypot(b.umax - b.umin, b.vmax - b.vmin)), tol = size * 1e-6, reach = size * 0.25;
+    var all = pr.arcsAll || [], shown = pr.arcs ? (pr.arcs.visible || []).concat(pr.arcs.hidden || []) : [];
+    function dist(c) { return Math.hypot(c.c[0] - r.c[0], c.c[1] - r.c[1]); }
+    function exact(c) { return dist(c) <= tol && Math.abs(c.r - r.r) <= tol; }
+    function apart(c) { return !!r.arcEnd && _.arcsApart(r.arcEnd, [c.a0, c.a1]); }
+    // an arc that stands exactly here at other angles is kept only for a centre, and only when no arc of the size has the
+    // member's angles (a crop cut it elsewhere); else it is the slot's other end come here
+    var own = all.concat(shown).some(function (c) { return Math.abs(c.r - r.r) <= tol && !apart(c); });
+    function pickExact(list) { var l = list.filter(function (c) { return exact(c) && (!apart(c) || (!own && !r.sil)); }); return l.filter(function (c) { return r.arcEnd && sameSpan(c, r.arcEnd); })[0] || l[0] || null; }
+    function takeArc(c) {
+      r.c = c.c.slice(); r.r = c.r; r.value = 2 * c.r; r.arcEnd = [c.a0, c.a1];
+      r.nr = 0; r.na = 0;
+      var peers = [];
+      all.forEach(function (o) {
+        var sr = Math.abs(o.r - r.r) <= tol, sp = sameSpan(o, r.arcEnd);
+        if (sr) r.nr++;
+        if (sp) r.na++;
+        if ((sr || sp) && dist(o) > tol && peers.length < 24 && !peers.some(function (q) { return Math.hypot(q[0] - o.c[0], q[1] - o.c[1]) <= tol; })) peers.push(o.c.slice());
+      });
+      if (peers.length) r.peers = peers; else delete r.peers;
+      delete r.dangling;
+      return true;
+    }
+    var hole = (pr.circlesAll || []).some(exact), arc = pickExact(all) || pickExact(shown);
+    if (!r.arcEnd) return hole || !arc ? reattachDim(r, pr) : takeArc(arc);
+    if (arc) return takeArc(arc);
+    if (hole) { delete r.arcEnd; delete r.na; delete r.nr; delete r.peers; return reattachDim(r, pr); }
+    var nr = 0, na = 0, best = null, bs = Infinity;
+    all.forEach(function (c) { if (Math.abs(c.r - r.r) <= tol) nr++; if (sameSpan(c, r.arcEnd)) na++; });
+    all.concat(shown).forEach(function (c) {
+      if (apart(c)) return;
+      var dc = dist(c), dr = Math.abs(c.r - r.r), sp = sameSpan(c, r.arcEnd), s = Infinity;
+      var peer = (r.peers || []).some(function (q) { return Math.hypot(q[0] - c.c[0], q[1] - c.c[1]) <= tol; });
+      if (dc <= tol) s = 1 + Math.min(dr / size, 0.4) + (sp ? 0 : 0.5);
+      else if (dc > reach) return;
+      else if (dr <= tol) { if ((r.nr == null || nr >= r.nr) && (!peer || _.rowMoved(r, c, all, tol))) s = 2 + dc / reach + (sp ? 0 : 1) + (peer ? 1 : 0); }
+      else if (sp && !peer && (r.na == null || na >= r.na)) s = 5 + dc / reach + dr / size;
+      if (s < bs) { bs = s; best = c; }
+    });
+    if (!best && r.nr != null && nr >= r.nr && na >= r.na) best = _.movedFar(r, all, function (c) { return Math.abs(c.r - r.r) <= tol && sameSpan(c, r.arcEnd); }, tol);
+    if (best) return takeArc(best);
+    r.dangling = true;
+    return false;
   }
   // (rfMZ) an Autodimension vertex station (ref.ext 'min' | 'max' along ref.ax): the outline's extreme vertex again
   function extremeVertex(r, pr) {
@@ -445,7 +511,55 @@
     r.p = best.slice();
     return true;
   }
-  function refPos(ref, axis) { return ref.kind === 'dia' ? ref.c[axis] : ref.kind === 'pt' ? ref.p[axis] : (ref.a[axis] + ref.b[axis]) / 2; }
+  function refPos(ref, axis) { return ref.kind === 'dia' ? ref.c[axis] + (ref.sil ? ref.sil[axis] * ref.r : 0) : ref.kind === 'pt' ? ref.p[axis] : (ref.a[axis] + ref.b[axis]) / 2; }   // (rfRL: sil, a silhouette)
+  // (rfRL) a vertex that is an end of an edge (ref.of), found again when the part changes:
+  //   the edge as any edge reference (moved parallel: reattachDim; grown or cut along its line: slidEdge): its end on
+  //     the side the vertex was;
+  //   else the edge turned. About this vertex: it is still where it was (reattachRef, the nearest vertex). About its
+  //     other end: the edge that still starts there, nearest the old direction (within 45°), ends at the vertex.
+  // ref.of is kept up to date either way. -> false when neither end is left
+  function reattachVertexOf(r, pr) {
+    var o = r.of, a0 = o.a.slice(), b0 = o.b.slice(), m0 = [(a0[0] + b0[0]) / 2, (a0[1] + b0[1]) / 2];
+    var side = (r.p[0] - m0[0]) * (b0[0] - a0[0]) + (r.p[1] - m0[1]) * (b0[1] - a0[1]);
+    function setEdge(a, b) {
+      var dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy);
+      o.a = a.slice(); o.b = b.slice(); o.value = L; o.kind = Math.abs(dy) <= L * 1e-9 ? 'h' : Math.abs(dx) <= L * 1e-9 ? 'v' : 'aligned';
+    }
+    if (reattachDim(o, pr) || slidEdge(o, pr)) {
+      var same = (o.b[0] - o.a[0]) * (b0[0] - a0[0]) + (o.b[1] - o.a[1]) * (b0[1] - a0[1]) >= 0;
+      r.p = ((side >= 0) === same ? o.b : o.a).slice();
+      return true;
+    }
+    o.a = a0; o.b = b0;
+    var far = side >= 0 ? a0 : b0, old = side >= 0 ? b0 : a0, L0 = Math.hypot(old[0] - far[0], old[1] - far[1]) || 1, d0 = [(old[0] - far[0]) / L0, (old[1] - far[1]) / L0];
+    var bn = pr.bounds, tol = Math.max(1e-9, Math.hypot(bn.umax - bn.umin, bn.vmax - bn.vmin)) * 1e-6;
+    // the line of the view that starts at pt and runs nearest the direction dir -> { end, dot }
+    function edgeFrom(pt, dir) {
+      var best = null;
+      (pr.all || []).forEach(function (m) {
+        [[[m[0], m[1]], [m[2], m[3]]], [[m[2], m[3]], [m[0], m[1]]]].forEach(function (e) {
+          if (Math.hypot(e[0][0] - pt[0], e[0][1] - pt[1]) > tol) return;
+          var l = Math.hypot(e[1][0] - pt[0], e[1][1] - pt[1]);
+          if (l < 1e-12) return;
+          var dot = ((e[1][0] - pt[0]) * dir[0] + (e[1][1] - pt[1]) * dir[1]) / l;
+          if (!best || dot > best.dot) best = { end: e[1], dot: dot };
+        });
+      });
+      return best;
+    }
+    var q = { kind: 'pt', p: r.p.slice() };
+    if (reattachRef(q, pr)) {
+      r.p = q.p.slice();
+      var e1 = edgeFrom(r.p, [-d0[0], -d0[1]]);
+      if (e1 && e1.dot > Math.SQRT1_2) { if (side >= 0) setEdge(e1.end, r.p); else setEdge(r.p, e1.end); }
+      return true;
+    }
+    var e2 = edgeFrom(far, d0);
+    if (!e2 || e2.dot <= Math.SQRT1_2) return false;
+    r.p = e2.end.slice();
+    if (side >= 0) setEdge(far, r.p); else setEdge(r.p, far);
+    return true;
+  }
   // addOrdinate / addBaseline(doc, viewId, { dir: 'h' | 'v', base, refs: [...], side, at }): ordinate dimensions
   // (the base reads 0, every reference its distance from it along dir, texts on one line) or baseline dimensions (a
   // stack of linear dimensions from the base to each reference). dir 'h' measures along the view's u (sheet x).
@@ -803,7 +917,7 @@
   function reattachUserDim(d, pr) {
     if (d.kind === 'angrun' || d.kind === 'pathlen') return reattachCT(d, pr);   // (lane CT)
     if (d.kind === 'ordinate' || d.kind === 'baseline') {
-      var ok = [d.base].concat(d.refs).map(function (r) { return r.bend != null ? reattachBendRef(r, pr) : r.arcEnd ? reattachArcEnd(r, pr) : r.kind === 'pt' && r.ext ? extremeVertex(r, pr) : r.kind === 'pt' ? reattachRef(r, pr) : reattachDim(r, pr) || slidEdge(r, pr); }).every(Boolean);   // (rfMZ: a vertex)   // (rfJM: bend lines)
+      var ok = [d.base].concat(d.refs).map(function (r) { return r.bend != null ? reattachBendRef(r, pr) : r.kind === 'dia' ? reattachCircle(r, pr) : r.kind === 'pt' && r.ext ? extremeVertex(r, pr) : r.kind === 'pt' && r.of ? reattachVertexOf(r, pr) : r.kind === 'pt' ? reattachRef(r, pr) : reattachDim(r, pr) || slidEdge(r, pr); }).every(Boolean);   // (rfRL: a vertex of an edge)   // (rfMZ: a vertex)   // (rfJM: bend lines)
       if (ok) delete d.dangling; else d.dangling = true;
       var ax = d.dir === 'v' ? 1 : 0, b0 = refPos(d.base, ax);
       if (d.rot) {   // (rfLG) a set turned with its view (Rotate View at an angle): the values along its turned axis
@@ -924,8 +1038,12 @@
       r.p = best.slice();
       return true;
     }
-    if (r.kind === 'arc') { var ra = { kind: 'rad', c: r.c, r: r.r, a0: r.a0, a1: r.a1, ell: r.ell }, ok = reattachDim(ra, pr); if (ok) { r.c = ra.c; r.r = ra.r; if (r.ell) r.ell = ra.ell; } return ok; }
-    if (r.kind === 'dia') { var rc = { kind: 'dia', c: r.c, r: r.r, ell: r.ell }, ok2 = reattachDim(rc, pr); if (ok2) { r.c = rc.c; r.r = rc.r; if (r.ell) r.ell = rc.ell; } return ok2; }
+    // (rfRL) with nr / peers (how many of its size there were, and where), kept on the reference: a hole or an arc that
+    // moved is not taken for its neighbour that stayed
+    function kept(o) { if (r.nr != null) o.nr = r.nr; if (r.peers) o.peers = r.peers; return o; }
+    function keep(o) { if (o.nr != null) r.nr = o.nr; if (o.peers) r.peers = o.peers; else delete r.peers; }
+    if (r.kind === 'arc') { var ra = kept({ kind: 'rad', c: r.c, r: r.r, a0: r.a0, a1: r.a1, ell: r.ell }), ok = reattachDim(ra, pr); if (ok) { keep(ra); r.c = ra.c; r.r = ra.r; if (!r.ell && ra.a0 != null) { r.a0 = ra.a0; r.a1 = ra.a1; } if (r.ell) r.ell = ra.ell; } return ok; }
+    if (r.kind === 'dia') { var rc = kept({ kind: 'dia', c: r.c, r: r.r, ell: r.ell }), ok2 = reattachDim(rc, pr); if (ok2) { keep(rc); r.c = rc.c; r.r = rc.r; if (r.ell) r.ell = rc.ell; } return ok2; }
     var re = { kind: r.kind, a: r.a, b: r.b, value: r.value, bound: r.bound }, ok3 = reattachDim(re, pr);   // (rfQG: bound kept, so an outline edge keeps its role)
     if (ok3) { r.a = re.a; r.b = re.b; r.value = re.value; if (re.bound) r.bound = re.bound; else delete r.bound; }
     return ok3;
